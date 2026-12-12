@@ -42,7 +42,7 @@
 ### 2. 技術スタック
 （決定した技術要素を都度追記。バージョンも明記）
 
-- 言語: Rust 1.99（edition 2024）、Cargo ワークスペース（proto / core / server / desktop）
+- 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / server / desktop）
 - UI: `gpui-kit`（gpui + gpui-component）を git rev `48e53b1` に固定。gpui は gpui-kit が要求する `gpui-pre =0.3.12`（D-001）。編集時の色分けに `tree-sitter-markdown` を有効化
 - DB: SQLite（rusqlite 0.37、bundled。端末・サーバーとも）
 - core: uuid（v7）、chrono、sha2、mime_guess、thiserror。テストは tempfile・futures-lite
@@ -147,7 +147,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo ru
 - Wayland で普通のウィンドウを常に背面/最前面・タスクバー非表示・位置指定するには KWin スクリプトを D-Bus で実行する（`platform/linux_kde.rs`）。呼び出しは専用スレッドで直列化すること
 - 付箋の位置はアプリから読めないので、KWin の常駐スクリプトが `callDBus` で通知する。保存済みの位置は表示後に適用し、KWin の初期配置に上書きされるため 0.4 秒後・1.2 秒後にも再適用する（D-006）
 - 新しく開いた付箋は位置が決まるまで KWin で透明（opacity 0）にし、動く様子を見せない（D-008）。この端末で作った付箋は最前面で始める（D-007）
-- gpui-component の Root は CSD ウィンドウに 20px の影を付ける。KWin の位置・サイズは影の内側なので、ウィンドウは影の分大きく開く（`app.rs` の `CSD_SHADOW`）
+- gpui-component の Root は Linux の CSD ウィンドウに 20px の影を付ける。KWin の位置・サイズは影の内側なので、ウィンドウは影の分大きく開く（`app.rs` の `CSD_SHADOW`。Windows は影なしで 0）
 - gpui の `RenderImage` は BGRA。RGBA の画像は R と B を入れ替えて渡す
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
