@@ -125,19 +125,23 @@ fusen-server token revoke <ID>
 管理画面（Web）でも、トークンの発行・無効化・端末名の変更・最終使用日時の確認、完全削除の待ち状況・使用量の確認ができます。
 常には要らないので、使うときだけ `FUSEN_ADMIN_LISTEN` と `FUSEN_ADMIN_PASSWORD` を設定して起動し直し、
 `http://127.0.0.1:9010` を開きます（ホストの 127.0.0.1 にだけ公開します。別の PC からは `ssh -L 9010:127.0.0.1:9010 <サーバー>`）。
+Docker（compose）では、Caddy 経由で `https://<ドメイン>:9443` からも開けます（既定では家の LAN からだけ）。
 設定の例は `deploy/.env.example`（Docker）と `deploy/fusen-server.container`（podman）にあります。
 
 ### Docker（compose）で動かす
 
 ```sh
-cp deploy/.env.example deploy/.env                     # 必要なら値を変える
+cp deploy/.env.example deploy/.env                     # FUSEN_DOMAIN と FUSEN_TLS を決める
 mkdir -p deploy/data && sudo chown 10001:10001 deploy/data   # コンテナは uid 10001 で動く
 docker compose -f deploy/compose.yaml up -d --build
 docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device cachyos-main
-curl http://127.0.0.1:8080/healthz                     # → ok
+curl -k https://<ドメイン>/healthz                      # → ok（Caddy 経由）
 ```
 
-- リバースプロキシの例は [deploy/Caddyfile.example](deploy/Caddyfile.example) にあります（WebSocket の中継・アップロードの上限）
+- compose には fusen-server と Caddy（HTTPS のリバースプロキシ）が入っています。Caddy の設定は [deploy/Caddyfile](deploy/Caddyfile) で、値は `deploy/.env` で決めます
+  - 同期: `https://<ドメイン>`（デスクトップアプリの「サーバー URL」に入れる）。WebSocket の中継・アップロードの上限もここ
+  - 管理画面: `https://<ドメイン>:9443`（`FUSEN_ADMIN_ALLOW` の送信元だけ。既定は家の LAN）
+  - 証明書: `FUSEN_TLS=internal`（Caddy の内部 CA。各 PC にルート証明書を入れる）か、メールアドレス（Let's Encrypt）
 - podman（Quadlet）で動かす例は [deploy/fusen-server.container](deploy/fusen-server.container) にあります
 - バックアップは、サーバーを止めてデータのディレクトリごとコピーします（動かしたままなら `sqlite3` の `.backup` を使います）
 

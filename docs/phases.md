@@ -102,7 +102,7 @@
 - `fusen-server`（`docs/spec.md` 6章）: API、WebSocket、トークン認証、トークン管理コマンド
 - 後勝ちの判定（`server_seq`）、`base_rev` による競合の印、冪等な受け付け
 - blob のストリーミング受信とハッシュ検証、上限サイズ
-- `deploy/Containerfile`、`deploy/fusen-server.container`（Quadlet）、`deploy/compose.yaml`、`deploy/Caddyfile.example`
+- `deploy/Containerfile`、`deploy/fusen-server.container`（Quadlet）、`deploy/compose.yaml`、`deploy/Caddyfile`
 
 ### 完了条件
 

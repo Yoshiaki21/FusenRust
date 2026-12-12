@@ -62,7 +62,7 @@
 | コンテナのイメージ | `deploy/Containerfile`（ビルド時はメンバーを proto/core/server に絞る） |
 | テスト用サーバー（podman Quadlet、127.0.0.1:9090） | `deploy/fusen-server.container` |
 | 本番用サーバー（Docker compose）とその設定例 | `deploy/compose.yaml`, `deploy/.env.example`（実際の設定は `deploy/.env`、git 管理外） |
-| リバースプロキシの設定例 | `deploy/Caddyfile.example` |
+| リバースプロキシ（compose の caddy サービスが読む。値は `.env`） | `deploy/Caddyfile`（同期は 443、管理画面は 9443。D-017） |
 | デスクトップの起動・引数・単一インスタンス | `crates/fusen-desktop/src/main.rs` |
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
 | 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示） | `crates/fusen-desktop/src/note_window.rs` |
@@ -136,7 +136,9 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo ru
 - Windows: gpui は `start_window_move` / `start_window_resize` が未実装。バーは `window_control_area(Drag)`、右下のつまみはサブクラスの `WM_NCHITTEST`（D-011）
 - Windows: PowerShell 5.1 用の .ps1 に日本語を書くときは UTF-8（BOM 付き）で保存する（BOM なしだと壊れて読まれる）
 - コンテナのビルドは `.dockerignore` / `.containerignore` で target/ を除く（target は数十 GB になる）
-- 管理画面はホストの 127.0.0.1 にだけ公開し、Caddy では中継しない。テスト環境の 8081 は使用中なので 9010（D-016）
+- 管理画面はホストの 127.0.0.1:9010 にだけ公開する（テスト環境の 8081 は使用中なので 9010。D-016）。本番の compose では Caddy が別のポート 9443 で中継し、接続元を `FUSEN_ADMIN_ALLOW`（既定 private_ranges）に絞る（D-017）
+- compose の caddy は `network_mode: host`（送信元の IP をそのまま見て管理画面の接続元を絞るため）。fusen-server にはホストの 127.0.0.1 でつなぐ
+- 管理画面は `/login` などパスの先頭から使うので、Caddy では別のポートのサイトとして丸ごと中継する（サブパスでは動かない）
 - 完全削除: 使わなくなった PC のトークンを `token revoke` しないと、サーバーからは消えない（その PC の票を待ち続ける。D-014）
 - サーバーのコンテナは uid 10001 で動く。本番の bind mount のデータディレクトリは事前に chown が必要
 

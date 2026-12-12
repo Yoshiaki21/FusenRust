@@ -39,7 +39,7 @@ FusenRust/
     ├── Containerfile        # サーバーのイメージ（podman / Docker 共用）
     ├── compose.yaml         # 本番（Proxmox 上の Docker）用
     ├── fusen-server.container  # テスト（CachyOS 上の podman Quadlet）用
-    └── Caddyfile.example    # リバースプロキシの設定例
+    └── Caddyfile            # リバースプロキシ（compose の caddy サービスが読む。値は .env）
 ```
 
 `fusen-core` は将来 Android 版から UniFFI 経由で使う想定。gpui や OS 固有の依存を入れないこと。
@@ -326,9 +326,10 @@ CREATE TABLE sync_state (
 - **テスト**: CachyOS 上の podman（Quadlet の `deploy/fusen-server.container`）
 - **本番**: Proxmox 上の Docker（`deploy/compose.yaml`）
 - イメージは `deploy/Containerfile` で、podman でも Docker でもビルドできること（マルチステージビルド）。
-- リバースプロキシは Caddy。`deploy/Caddyfile.example` に例を置く:
+- リバースプロキシは Caddy（`deploy/Caddyfile`。本番は compose の caddy サービスとして動かす。docs/decisions.md D-017）:
   - WebSocket の中継
   - アップロードの上限（`request_body max_size`）をサーバーの上限に合わせる
+  - サーバーの管理画面を別のポート（9443）で中継し、接続元を家の LAN に絞る
 
 ## 7. 範囲外（今回は作らない）
 

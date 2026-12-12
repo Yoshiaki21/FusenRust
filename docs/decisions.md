@@ -250,7 +250,7 @@
   空・未設定なら起動しない。常には要らないので、使うときだけ設定（`deploy/.env` / Quadlet）を有効にして作り直す運用。
   ポートは 9010（テスト環境では 8081 が使用中のため。ユーザー指定）。
 - **公開範囲**: compose・Quadlet ともホストの `127.0.0.1:9010` にだけ公開する（compose では `FUSEN_BIND` に関係なく）。
-  Caddy では中継しない。別の PC からは SSH のポート転送（`ssh -L 9010:127.0.0.1:9010 <サーバー>`）。
+  Caddy では中継しない（→ D-017 で変更: 本番の compose では Caddy が 9443 で中継する）。別の PC からは SSH のポート転送（`ssh -L 9010:127.0.0.1:9010 <サーバー>`）。
 - **認証**: `FUSEN_ADMIN_PASSWORD`（8 文字以上）のパスワード画面。未設定・短いときはサーバーが起動しない。
   ログイン後はランダムなセッション ID のクッキー（HttpOnly・SameSite=Strict、操作がなければ 8 時間で失効）。セッションはメモリだけ
   （再起動でログアウト）。失敗したら 1 秒待たせる。比較は SHA-256 をとってから定数時間で行う。
@@ -264,6 +264,23 @@
   WARN「管理画面が有効のままです（有効にしてから N 時間）」を出し（無効にし忘れ対策）、止まったら INFO「管理画面を停止しました」。
   ログイン成功は INFO・失敗は WARN、発行・無効化・端末名の変更・削除は INFO で記録する（パスワードとトークンは出さない）。
 - **作り**: `crates/fusen-server/src/admin.rs`。サーバー側で HTML を組み立てる（テンプレートの依存は足さない）。JavaScript は確認とコピーだけ。
+
+## D-017 本番の compose に Caddy を入れ、管理画面も Caddy で中継する（2026-12-12、ユーザー要望）
+
+- **compose に caddy サービスを追加**（`docker.io/library/caddy:2`、コンテナ名 `fusen-caddy`）。設定は `deploy/Caddyfile`
+  （`Caddyfile.example` から改名）を読み、値（ドメイン・証明書・ポート・上限）は環境変数で `deploy/.env` から渡す。Caddyfile は書き換えなくてよい。
+- **`network_mode: host`**: 管理画面の接続元の制限（`remote_ip`）に本当の送信元の IP が要るため。Docker のポート公開を通すと、
+  環境によって送信元が Docker のゲートウェイ（プライベートアドレス）に見え、制限が効かなくなる。fusen-server にはホストの 127.0.0.1 でつなぐ。
+- **同期**: `https://<FUSEN_DOMAIN>`（443）。WebSocket の中継、`request_body max_size` は `FUSEN_MAX_UPLOAD_BYTES` と同じ値、
+  読み書きのタイムアウト 10 分、WebSocket は 24 時間保つ。80 は https への転送と ACME 用。
+- **管理画面**: `https://<FUSEN_DOMAIN>:9443` を別のサイトとして丸ごと中継する（画面が `/login` などパスの先頭を使うため、サブパスでは動かない）。
+  接続元は `FUSEN_ADMIN_ALLOW`（既定 `private_ranges`＝家の LAN と localhost）に絞り、それ以外は 403。
+  fusen-server 側で管理画面が無効のときは 503「管理画面は無効です…」を返す。D-016 の「Caddy では中継しない」を置き換える
+  （ホストの 127.0.0.1:9010 への公開と SSH のポート転送も引き続き使える）。
+- **証明書**: `FUSEN_TLS=internal`（既定。Caddy の内部 CA。デスクトップアプリは OS の証明書ストアで確かめるので、各 PC にルート証明書を入れる）か、
+  メールアドレス（Let's Encrypt。DNS がこの LXC を指し、外から 80/443 に届くとき）。証明書と内部 CA は名前付きボリューム `caddy-data` に残す。
+- 確認: 試験用の名前・ポートで、同期（healthz・認証・WebSocket の 101・3MB の blob）、http→https の転送、管理画面のログインと一覧、
+  無効時の 503、許可外の送信元の 403 を確かめた。
 
 ---
 
