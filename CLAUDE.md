@@ -91,6 +91,7 @@
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
 | 細かい判断の記録・Phase 0 の結果 | `docs/decisions.md` |
+| 利用者向けの使い方（サーバー・管理画面・デスクトップ） | `docs/使い方.md`（手順を変えたらここも直す） |
 | 端末のデータ・設定（Linux） | `~/.local/share/fusen-rust/`（fusen.db, blobs/）、`~/.config/fusen-rust/settings.json`。`--profile X` は各 `profiles/X/` |
 | 端末のデータ・設定・ログ（Windows） | `%APPDATA%\fusen-rust\`（fusen.db, blobs\, settings.json）。リリース版のログは `%LOCALAPPDATA%\fusen-rust\fusen-desktop.log` |
 | gpui のソース（API 確認用） | `~/.cargo/registry/src/*/gpui-pre-0.3.12/`（examples/, src/window.rs など） |
@@ -134,6 +135,11 @@ podman push registry.gskraft.com/fusen-server:latest
 docker compose -f deploy/compose.yaml pull
 docker compose -f deploy/compose.yaml up -d
 docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device <端末名>
+# デスクトップを ~/.local/bin に入れる（自動起動はここから起動して管理画面の設定でオンにする。
+# 登録されるのはその時の実行ファイルの場所なので target/debug からは登録しない）
+cargo install --path crates/fusen-desktop --root ~/.local
+# デスクトップのデータを初期化（終了してから。設定も消すなら ~/.config/fusen-rust/settings.json も）
+fusen-desktop --quit && rm -rf ~/.local/share/fusen-rust/fusen.db* ~/.local/share/fusen-rust/blobs
 # Caddyfile の確認
 podman run --rm -e FUSEN_DOMAIN=x.example -v ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,Z docker.io/library/caddy:2 caddy validate --config /etc/caddy/Caddyfile
 # 管理画面をローカルで試す（設定したときだけ起動。http://127.0.0.1:19010）
@@ -164,6 +170,8 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - 管理画面は `/login` などパスの先頭から使うので、Caddy では別のポートのサイトとして丸ごと中継する（サブパスでは動かない）
 - 完全削除: 使わなくなった PC のトークンを `token revoke` しないと、サーバーからは消えない（その PC の票を待ち続ける。D-014）
 - サーバーのコンテナは uid 10001 で動く。本番の bind mount のデータディレクトリは事前に chown が必要
+- 自動起動は Linux では `~/.config/autostart/fusen-rust.desktop`（XDG autostart）を使い、systemd のユーザーユニットは使わない（Wayland・KWin・パネルが起動した後に動かす必要があるため。Plasma が順序を保証する）
+- データを初期化しても、同期の設定が残っていればサーバーから付箋が戻る。配置は同期しないので、全部貼っていない状態になる（D-012）。トークンを作り直したら古いものを revoke する（D-014）
 
 ### 7. 変更履歴（任意）
 （大きな方針転換があった場合のみ、日付と概要を1行で）
