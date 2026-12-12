@@ -1,7 +1,8 @@
 //! 管理画面（docs/decisions.md D-016）。
 //!
-//! - `FUSEN_ADMIN_LISTEN` を設定したときだけ、同期の API とは別のポートで待ち受ける（例 9010。Caddy では中継しない）。
-//!   使うときだけ有効にして、終わったら設定を戻して作り直す運用を想定している
+//! - `FUSEN_ADMIN_LISTEN` を設定したときだけ、同期の API とは別のポートで待ち受ける（例 9010。本番は Caddy が 9443 で中継）。
+//!   使うときだけ有効にして、終わったら設定を戻して作り直す運用を想定している。外に出すこともあるので（D-018）
+//!   ログインの照合は全体で 1 つずつ行い、失敗したら 1 秒待たせる（並列に送っても毎秒 1 回しか試せない）
 //! - `FUSEN_ADMIN_PASSWORD` のパスワード画面でログインし、セッションのクッキー（HttpOnly・SameSite=Strict）で保つ。
 //!   セッションはメモリだけに持つので、サーバーを再起動するとログアウトする
 //! - 変更の操作（POST）は、セッションごとの確認用の値（CSRF トークン）を確かめる
@@ -31,7 +32,8 @@ const COOKIE: &str = "fusen_admin";
 /// 操作がなければこの時間でログアウトする
 const SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 /// パスワードの最短の長さ
-pub const MIN_PASSWORD_LEN: usize = 8;
+/// （管理画面をインターネットに出すこともあるので長めにする。D-018）
+pub const MIN_PASSWORD_LEN: usize = 16;
 /// 端末名の最大の長さ（文字数）
 const MAX_DEVICE_NAME: usize = 64;
 
@@ -85,6 +87,8 @@ pub struct AdminState {
     data_dir: PathBuf,
     password_hash: [u8; 32],
     sessions: Arc<Mutex<HashMap<String, Session>>>,
+    /// ログインの照合を 1 つずつにする（失敗の待ち時間の間も持ち続ける）
+    login_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Session {
@@ -111,6 +115,7 @@ impl AdminState {
             data_dir,
             password_hash: Sha256::digest(password.as_bytes()).into(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            login_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -233,11 +238,17 @@ async fn login_page(State(st): State<AdminState>, headers: HeaderMap) -> Respons
     Html(render_login(None)).into_response()
 }
 
-async fn login(State(st): State<AdminState>, Form(form): Form<LoginForm>) -> Response {
+async fn login(
+    State(st): State<AdminState>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    // 照合は全体で 1 つずつ。失敗の待ち時間もロックを持ったまま待つので、
+    // 送信元や並列の数によらず失敗は毎秒 1 回まで（総当たりを遅くする）
+    let _guard = st.login_lock.lock().await;
     let hash: [u8; 32] = Sha256::digest(form.password.as_bytes()).into();
     if !constant_time_eq(&hash, &st.password_hash) {
         tracing::warn!("管理画面: ログインに失敗しました");
-        // 総当たりを遅くする
         tokio::time::sleep(Duration::from_secs(1)).await;
         return (
             StatusCode::UNAUTHORIZED,
@@ -257,8 +268,10 @@ async fn login(State(st): State<AdminState>, Form(form): Form<LoginForm>) -> Res
         },
     );
     tracing::info!("管理画面: ログインしました");
+    // HTTPS（Caddy 経由）のときだけ Secure を付ける。http://127.0.0.1:9010 では付けない
+    let secure = if is_https(&headers) { "; Secure" } else { "" };
     let cookie = format!(
-        "{COOKIE}={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+        "{COOKIE}={sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{secure}",
         SESSION_TTL.as_secs()
     );
     let mut resp = Redirect::to("/").into_response();
@@ -734,6 +747,14 @@ fn random_hex() -> anyhow::Result<String> {
     Ok(hex::encode(bytes))
 }
 
+/// 前段の Caddy が HTTPS で受けたか（`reverse_proxy` が付ける X-Forwarded-Proto を見る）
+fn is_https(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+}
+
 /// 長さが同じなら、中身によらず同じ時間で比べる
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -746,7 +767,7 @@ mod tests {
     #[test]
     fn disabled_unless_listen_is_set() {
         assert!(
-            AdminConfig::from_values(None, Some("password123"))
+            AdminConfig::from_values(None, Some("password-1234567"))
                 .unwrap()
                 .is_none()
         );
@@ -755,7 +776,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let c = AdminConfig::from_values(Some("0.0.0.0:9010"), Some("password123"))
+        let c = AdminConfig::from_values(Some("0.0.0.0:9010"), Some("password-1234567"))
             .unwrap()
             .unwrap();
         assert_eq!(c.listen.port(), 9010);
@@ -766,7 +787,12 @@ mod tests {
         assert!(AdminConfig::from_values(Some("127.0.0.1:9010"), None).is_err());
         assert!(AdminConfig::from_values(Some("127.0.0.1:9010"), Some("")).is_err());
         assert!(AdminConfig::from_values(Some("127.0.0.1:9010"), Some("short")).is_err());
-        assert!(AdminConfig::from_values(Some("not an address"), Some("password123")).is_err());
+        // 15 文字は短い、16 文字なら通る
+        assert!(AdminConfig::from_values(Some("127.0.0.1:9010"), Some("123456789012345")).is_err());
+        assert!(AdminConfig::from_values(Some("127.0.0.1:9010"), Some("1234567890123456")).is_ok());
+        assert!(
+            AdminConfig::from_values(Some("not an address"), Some("password-1234567")).is_err()
+        );
     }
 
     #[test]

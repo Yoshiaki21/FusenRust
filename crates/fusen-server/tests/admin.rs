@@ -1,9 +1,10 @@
-//! 管理画面の結合テスト（D-016）: ログイン・CSRF・発行（1 回だけ表示）・無効化・端末名の変更・一覧から消す
+//! 管理画面の結合テスト（D-016, D-018）: ログイン・CSRF・発行（1 回だけ表示）・無効化・端末名の変更・一覧から消す・
+//! ログインの直列化・Secure
 
 use fusen_server::admin::{AdminState, router};
 use fusen_server::{AppState, Db, db};
 
-const PASSWORD: &str = "test-password";
+const PASSWORD: &str = "test-password-123456";
 
 struct Admin {
     base: String,
@@ -194,4 +195,45 @@ async fn revoke_rename_and_delete() {
     a.post("/logout", Some(&cookie), &format!("csrf={csrf}"))
         .await;
     assert_eq!(a.get("/", Some(&cookie)).await.status(), 303);
+}
+
+#[tokio::test]
+async fn failed_logins_are_serialized() {
+    let a = Admin::start().await;
+    // 並列に 3 回失敗させても、全体で 1 つずつ 1 秒待つので 3 秒近くかかる
+    let started = std::time::Instant::now();
+    let (r1, r2, r3) = tokio::join!(
+        a.post("/login", None, "password=wrong-1"),
+        a.post("/login", None, "password=wrong-2"),
+        a.post("/login", None, "password=wrong-3"),
+    );
+    for r in [r1, r2, r3] {
+        assert_eq!(r.status(), 401);
+    }
+    assert!(started.elapsed() >= std::time::Duration::from_millis(2900));
+}
+
+#[tokio::test]
+async fn cookie_is_secure_only_behind_https() {
+    let a = Admin::start().await;
+    // 直接（http）では Secure を付けない
+    let resp = a
+        .post("/login", None, &format!("password={PASSWORD}"))
+        .await;
+    let set_cookie = resp.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(!set_cookie.contains("Secure"));
+
+    // Caddy 経由（X-Forwarded-Proto: https）では付ける
+    let resp = a
+        .client
+        .post(format!("{}/login", a.base))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("x-forwarded-proto", "https")
+        .body(format!("password={PASSWORD}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 303);
+    let set_cookie = resp.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(set_cookie.contains("; Secure"));
 }

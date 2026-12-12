@@ -35,7 +35,7 @@ struct Cli {
     /// 管理画面を待ち受けるアドレス（例 0.0.0.0:9010）。空なら管理画面は起動しない
     #[arg(long, env = "FUSEN_ADMIN_LISTEN", global = true)]
     admin_listen: Option<String>,
-    /// 管理画面のパスワード（管理画面を有効にするときは必須。8 文字以上）
+    /// 管理画面のパスワード（管理画面を有効にするときは必須。16 文字以上）
     #[arg(
         long,
         env = "FUSEN_ADMIN_PASSWORD",
