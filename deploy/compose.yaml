@@ -1,8 +1,11 @@
-# 本番用: Proxmox VE の LXC コンテナ（fusen-server 専用）の中の Docker で fusen-server を動かす
+# 本番用: Proxmox VE の LXC コンテナ（fusen-server 専用）の中の Docker で fusen-server と Caddy を動かす
+#
+#   fusen-server … 同期サーバー（ホストの 127.0.0.1 にだけ公開）
+#   caddy        … HTTPS のリバースプロキシ（deploy/Caddyfile）。同期と管理画面を中継する
 #
 # ■ 準備（LXC の中で）
 #   1. リポジトリを置く（git clone など）
-#   2. 設定ファイルを作る:     cp deploy/.env.example deploy/.env   （必要なら値を変える）
+#   2. 設定ファイルを作る:     cp deploy/.env.example deploy/.env   （FUSEN_DOMAIN と FUSEN_TLS は必ず決める）
 #   3. データの置き場所を作る: mkdir -p deploy/data && sudo chown 10001:10001 deploy/data
 #      （コンテナは非 root のユーザー uid 10001 で動くため。名前付きボリュームにする場合は不要）
 #
@@ -11,10 +14,20 @@
 #   docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device cachyos-main
 #   docker compose -f deploy/compose.yaml exec fusen-server fusen-server token list
 #   curl http://127.0.0.1:8080/healthz      # → ok（ポートは .env の FUSEN_PORT）
+#   curl -k https://<FUSEN_DOMAIN>/healthz  # → ok（Caddy 経由）
+#   デスクトップアプリの「サーバー URL」は https://<FUSEN_DOMAIN>
 #
 # ■ 管理画面（使うときだけ）
-#   .env の FUSEN_ADMIN_LISTEN / FUSEN_ADMIN_PASSWORD の # を外して up -d → http://127.0.0.1:9010
-#   別の PC からは ssh -L 9010:127.0.0.1:9010 <LXC>。使い終わったら # を戻して up -d
+#   .env の FUSEN_ADMIN_LISTEN / FUSEN_ADMIN_PASSWORD の # を外して up -d
+#   → https://<FUSEN_DOMAIN>:9443（Caddy 経由。既定では家の LAN からだけ。FUSEN_ADMIN_ALLOW）
+#   → http://127.0.0.1:9010（LXC の中から。SSH のポート転送でも使える）
+#   使い終わったら # を戻して up -d（無効の間、9443 は「管理画面は無効です」を返す）
+#
+# ■ 証明書（FUSEN_TLS）
+#   internal … Caddy の内部 CA。家の中だけで使うとき。各 PC にルート証明書を入れる:
+#              docker compose -f deploy/compose.yaml cp caddy:/data/caddy/pki/authorities/local/root.crt .
+#              （デスクトップアプリは OS の証明書ストアで確かめるため。入れないと「同期: オフライン」になる）
+#   メールアドレス … Let's Encrypt。FUSEN_DOMAIN の DNS がこの LXC を指し、外から 80/443 に届くとき
 #
 # ■ LXC の中でビルドしたくない場合（Rust のビルドには数 GB のメモリと時間がかかる）
 #   開発 PC でイメージを作って運ぶ:
@@ -23,10 +36,11 @@
 #   LXC では --build を付けずに: docker compose -f deploy/compose.yaml up -d
 #
 # ■ リバースプロキシ（Caddy）
-#   TLS は Caddy が担当する（deploy/Caddyfile.example）。
-#   - Caddy を同じ LXC で動かす: FUSEN_BIND=127.0.0.1（既定。外から直接つながらない）
-#   - Caddy が別の LXC・ホスト:  FUSEN_BIND=0.0.0.0 にして、Proxmox のファイアウォールで
-#     Caddy のホストからだけ FUSEN_PORT に接続できるようにする
+#   この compose の caddy サービスが TLS を担当する（deploy/Caddyfile。値は .env で決める）。
+#   caddy は network_mode: host で動き、80・443・9443 をホストで直接待ち受ける
+#   （送信元の IP がそのまま見えるので、管理画面の接続元の制限が正しく効く）。
+#   別のホストの Caddy を使う場合は caddy サービスを消し、FUSEN_BIND=0.0.0.0 にして
+#   Proxmox のファイアウォールでそのホストからだけ FUSEN_PORT に接続できるようにする
 #
 # ■ バックアップ
 #   データは FUSEN_DATA_PATH（既定 deploy/data）にすべてある（fusen.db と blobs/）。
@@ -45,7 +59,7 @@ services:
     environment:
       FUSEN_LISTEN: 0.0.0.0:8080
       FUSEN_DATA_DIR: /data
-      # Caddyfile の request_body max_size と合わせる
+      # caddy にも同じ値を渡し、Caddyfile の request_body max_size に使う
       FUSEN_MAX_UPLOAD_BYTES: ${FUSEN_MAX_UPLOAD_BYTES:-524288000}
       RUST_LOG: ${RUST_LOG:-info}
       # 管理画面（.env で設定したときだけ起動する。D-016）
@@ -68,3 +82,36 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  caddy:
+    image: docker.io/library/caddy:2
+    container_name: fusen-caddy
+    restart: unless-stopped
+    depends_on:
+      - fusen-server
+    # ホストのネットワークで動く（ports は書かない）。fusen-server にはホストの 127.0.0.1 でつなぐ
+    network_mode: host
+    environment:
+      FUSEN_DOMAIN: ${FUSEN_DOMAIN:?deploy/.env に FUSEN_DOMAIN を設定してください}
+      FUSEN_TLS: ${FUSEN_TLS:-internal}
+      FUSEN_HTTPS_PORT: ${FUSEN_HTTPS_PORT:-443}
+      FUSEN_ADMIN_HTTPS_PORT: ${FUSEN_ADMIN_HTTPS_PORT:-9443}
+      FUSEN_ADMIN_ALLOW: ${FUSEN_ADMIN_ALLOW:-private_ranges}
+      CADDY_HTTP_PORT: ${CADDY_HTTP_PORT:-80}
+      FUSEN_PORT: ${FUSEN_PORT:-8080}
+      FUSEN_ADMIN_PORT: ${FUSEN_ADMIN_PORT:-9010}
+      FUSEN_MAX_UPLOAD_BYTES: ${FUSEN_MAX_UPLOAD_BYTES:-524288000}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # 証明書（内部 CA の鍵を含む）と設定。消すと証明書を取り直す・内部 CA が変わる
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy-data:
+  caddy-config:

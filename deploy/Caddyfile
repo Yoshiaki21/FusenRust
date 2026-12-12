@@ -1,0 +1,69 @@
+# fusen-server の前段のリバースプロキシ（docker compose の caddy サービスが読む）
+#
+# 値は deploy/.env で決める（このファイルは書き換えなくてよい）。{$名前:既定値} は環境変数。
+#   FUSEN_DOMAIN            同期に使うドメイン（例 fusen.example.com）
+#   FUSEN_TLS               証明書: internal（Caddy の内部 CA。家の中だけで使うとき）
+#                           またはメールアドレス（Let's Encrypt。外から 80/443 に届くとき）
+#   FUSEN_HTTPS_PORT        同期の HTTPS のポート（既定 443）
+#   FUSEN_ADMIN_HTTPS_PORT  管理画面の HTTPS のポート（既定 9443）
+#   FUSEN_ADMIN_ALLOW       管理画面に接続してよい送信元（既定 private_ranges＝家の LAN と localhost）
+#
+# caddy サービスは network_mode: host で動くので、fusen-server にはホストの 127.0.0.1 で接続する
+# （fusen-server は同期を 127.0.0.1:FUSEN_PORT、管理画面を 127.0.0.1:FUSEN_ADMIN_PORT に公開している）。
+{
+	# ACME の HTTP チャレンジと、http:// から https:// への転送に使う
+	http_port {$CADDY_HTTP_PORT:80}
+}
+
+# ---- 同期（デスクトップアプリがつなぐ。サーバー URL は https://FUSEN_DOMAIN） ----
+{$FUSEN_DOMAIN}:{$FUSEN_HTTPS_PORT:443} {
+	tls {$FUSEN_TLS:internal}
+
+	# 添付のアップロード（PUT /api/v1/blobs/...）の上限。サーバーの FUSEN_MAX_UPLOAD_BYTES と同じ値
+	request_body {
+		max_size {$FUSEN_MAX_UPLOAD_BYTES:524288000}
+	}
+
+	# WebSocket（/api/v1/ws）も reverse_proxy がそのまま中継する
+	reverse_proxy 127.0.0.1:{$FUSEN_PORT:8080} {
+		# 大きなファイルのアップロード・ダウンロードで途中で切られないように
+		transport http {
+			read_timeout 10m
+			write_timeout 10m
+		}
+		# WebSocket を長く保つ（サーバーは 30 秒ごとに ping を送る）
+		stream_timeout 24h
+	}
+
+	encode zstd gzip
+	log {
+		output stdout
+	}
+}
+
+# ---- 管理画面（トークンの発行・無効化など。https://FUSEN_DOMAIN:FUSEN_ADMIN_HTTPS_PORT） ----
+# 管理画面は「/login」「/tokens」などパスの先頭から使うので、別のポートのサイトとして丸ごと中継する。
+# fusen-server 側で管理画面を有効にしたとき（.env の FUSEN_ADMIN_LISTEN / FUSEN_ADMIN_PASSWORD）だけ表示される。
+{$FUSEN_DOMAIN}:{$FUSEN_ADMIN_HTTPS_PORT:9443} {
+	tls {$FUSEN_TLS:internal}
+
+	# 許可した送信元（既定は家の LAN と localhost）以外は断る。
+	# 外から使うのは危険なので、広げるときは IP を絞って指定する（例 FUSEN_ADMIN_ALLOW=192.168.1.0/24）
+	@denied not remote_ip {$FUSEN_ADMIN_ALLOW:private_ranges}
+	respond @denied "このネットワークからは管理画面を使えません" 403
+
+	request_body {
+		max_size 1MB
+	}
+
+	reverse_proxy 127.0.0.1:{$FUSEN_ADMIN_PORT:9010}
+
+	# 管理画面が無効（fusen-server が 9010 で待ち受けていない）とき
+	handle_errors 502 {
+		respond "管理画面は無効です。deploy/.env の FUSEN_ADMIN_LISTEN と FUSEN_ADMIN_PASSWORD を設定して docker compose up -d で作り直してください。" 503
+	}
+
+	log {
+		output stdout
+	}
+}
