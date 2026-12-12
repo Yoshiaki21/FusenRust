@@ -16,7 +16,20 @@
 - ユーザーから明示的に「CLAUDE.mdに書いて」と言われたとき
 
 ### 更新時の振る舞い
-- 該当する章（下記「## 構成
+- 該当する章（下記「## 構成」参照）に、簡潔な箇条書きで追記する。長文の説明文は書かない。
+- 「Critical Paths（ファイル所在表）」は特に優先して最新化する。何かを追加/変更したら、まずここを疑う。
+- 迷ったら、ユーザーに聞かずにいったん追記し、後で「CLAUDE.mdのここを追記しました」と一言報告する。
+- 冗長な履歴は残さない。古い情報は書き換える（変更履歴セクション以外は追記ではなく上書き優先）。
+- コード規約・設計判断の「理由」も一言添える（例: 「認証は express-session を採用（JWT不要な単一サーバー構成のため）」）。
+
+### 書かないこと
+- 実装の詳細なロジック説明（コード自体やdocstringに書くべきもの）
+- 一時的なタスクの進捗（TODOリストや作業ログはここに書かない）
+- 憶測・未確定の設計（決まったことだけを書く）
+
+---
+
+## 構成
 
 ### 1. プロジェクト概要
 （何を作るソフトか、1〜3行で。決まり次第すぐ埋める）
@@ -38,7 +51,7 @@
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
 - desktop の Windows 固有: windows-sys 0.60（Win32 API。付箋ウィンドウ・単一インスタンス・自動起動）、tray-icon 0.26（トレイ。D-002, D-011）
 - その他: jxl-oxide（JXL）、image（PNG/JPEG）、async-channel、dirs、tracing
-- 配備: podman（テスト、Quadlet）/ Docker（本番、Proxmox VE の専用 LXC 内）、前段に Caddy
+- 配備: podman（テスト、Quadlet）/ Docker（本番、Proxmox VE の専用 LXC 内。compose に fusen-server と Caddy 2 を入れる。D-017）
 
 ### 3. ディレクトリ構造 / Critical Paths（最重要）
 （「〇〇をしたいときはここを見る」の対応表。ファイルが増えるたびに更新）
@@ -114,6 +127,11 @@ cargo run -p fusen-server -- --data-dir /tmp/fusen-data token create --device te
 podman build -f deploy/Containerfile -t localhost/fusen-server:latest .
 systemctl --user restart fusen-server
 podman exec fusen-server fusen-server token create --device <端末名>
+# 本番（LXC の中。deploy/.env に FUSEN_DOMAIN と FUSEN_TLS を設定してから）
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device <端末名>
+# Caddyfile の確認
+podman run --rm -e FUSEN_DOMAIN=x.example -v ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,Z docker.io/library/caddy:2 caddy validate --config /etc/caddy/Caddyfile
 # 管理画面をローカルで試す（設定したときだけ起動。http://127.0.0.1:19010）
 FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo run -p fusen-server -- --listen 127.0.0.1:19191 --data-dir /tmp/fusen-data
 ```
@@ -130,7 +148,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo ru
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
 - 同期は gpui の実行器ではなく専用スレッドの tokio で動く（reqwest / WebSocket が tokio を必要とするため。D-010）
-- 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server は podman の `fusen-server` コンテナ（127.0.0.1:9090）で常用中なので、試験で同名のコンテナを起動・削除しない
+- 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server はユーザーの podman の `fusen-server` コンテナ（Quadlet、127.0.0.1:9090）。試験で同名のコンテナ（`fusen-server` / `fusen-caddy`）を起動・削除しない。試験用は別の名前・ポートで動かす
 - 試験でアプリを起動するときは `--profile` を使い、`~/.local/share/fusen-rust` 本体（ユーザーの実データ）は消さない
 - Windows: gpui の更新処理の中から ShowWindow / SetWindowPos を呼ぶとメッセージが捨てられる。付箋ウィンドウの操作は `platform/windows.rs` の `run_later` を通す（D-011）
 - Windows: gpui は `start_window_move` / `start_window_resize` が未実装。バーは `window_control_area(Drag)`、右下のつまみはサブクラスの `WM_NCHITTEST`（D-011）
@@ -148,6 +166,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo ru
 - 2026-11-23: 付箋ウィンドウを layer-shell から普通のウィンドウ＋KWin スクリプトに変更（D-003）
 - 2026-11-23: gpui の固定を git rev から gpui-kit の rev 固定（gpui-pre =0.3.12）に変更（D-001。gpui-component 側の変更に合わせる）
 - 2026-11-24: Windows 11 版を追加（`platform/windows.rs`。D-011）
+- 2026-12-12: 本番の compose に Caddy を入れ、サーバーの管理画面も Caddy（9443）で中継する（D-017。D-016 の「中継しない」を変更）
 
 ---
 
