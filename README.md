@@ -131,13 +131,20 @@ Docker（compose）では、Caddy 経由で `https://<ドメイン>:9443` から
 ### Docker（compose）で動かす
 
 ```sh
+# 開発 PC: イメージを作ってレジストリに送る（compose.yaml の image と同じ名前）
+podman build -f deploy/Containerfile -t registry.gskraft.com/fusen-server:latest .
+podman push registry.gskraft.com/fusen-server:latest
+
+# サーバー（LXC）: 設定を作り、レジストリから取得して起動する
 cp deploy/.env.example deploy/.env                     # FUSEN_DOMAIN と FUSEN_TLS を決める
 mkdir -p deploy/data && sudo chown 10001:10001 deploy/data   # コンテナは uid 10001 で動く
-docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml pull
+docker compose -f deploy/compose.yaml up -d
 docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device cachyos-main
 curl -k https://<ドメイン>/healthz                      # → ok（Caddy 経由）
 ```
 
+- 更新するときも、開発 PC で build・push → サーバーで `pull`・`up -d` です（サーバーでビルドするなら `up -d --build`）
 - compose には fusen-server と Caddy（HTTPS のリバースプロキシ）が入っています。Caddy の設定は [deploy/Caddyfile](deploy/Caddyfile) で、値は `deploy/.env` で決めます
   - 同期: `https://<ドメイン>`（デスクトップアプリの「サーバー URL」に入れる）。WebSocket の中継・アップロードの上限もここ
   - 管理画面: `https://<ドメイン>:9443`（`FUSEN_ADMIN_ALLOW` の送信元だけ。既定は家の LAN）

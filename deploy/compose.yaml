@@ -9,8 +9,9 @@
 #   3. データの置き場所を作る: mkdir -p deploy/data && sudo chown 10001:10001 deploy/data
 #      （コンテナは非 root のユーザー uid 10001 で動くため。名前付きボリュームにする場合は不要）
 #
-# ■ 起動・トークンの発行
-#   docker compose -f deploy/compose.yaml up -d --build
+# ■ 起動・トークンの発行（イメージはレジストリから取得する。下の「イメージの配り方」）
+#   docker compose -f deploy/compose.yaml pull
+#   docker compose -f deploy/compose.yaml up -d
 #   docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device cachyos-main
 #   docker compose -f deploy/compose.yaml exec fusen-server fusen-server token list
 #   curl http://127.0.0.1:8080/healthz      # → ok（ポートは .env の FUSEN_PORT）
@@ -29,11 +30,17 @@
 #              （デスクトップアプリは OS の証明書ストアで確かめるため。入れないと「同期: オフライン」になる）
 #   メールアドレス … Let's Encrypt。FUSEN_DOMAIN の DNS がこの LXC を指し、外から 80/443 に届くとき
 #
-# ■ LXC の中でビルドしたくない場合（Rust のビルドには数 GB のメモリと時間がかかる）
-#   開発 PC でイメージを作って運ぶ:
-#     podman build -f deploy/Containerfile -t fusen-server:latest .
-#     podman save fusen-server:latest | ssh <LXC> docker load
-#   LXC では --build を付けずに: docker compose -f deploy/compose.yaml up -d
+# ■ イメージの配り方（レジストリ。Rust のビルドには数 GB のメモリと時間がかかるので LXC ではビルドしない）
+#   開発 PC（リポジトリのルートで）: ビルドしてレジストリに送る
+#     podman build -f deploy/Containerfile -t registry.gskraft.com/fusen-server:latest .
+#     podman login registry.gskraft.com          # 初回だけ
+#     podman push registry.gskraft.com/fusen-server:latest
+#   LXC: レジストリから取得して作り直す（更新するときも同じ）
+#     docker login registry.gskraft.com          # 初回だけ
+#     docker compose -f deploy/compose.yaml pull
+#     docker compose -f deploy/compose.yaml up -d
+#   LXC の中でビルドする場合は代わりに: docker compose -f deploy/compose.yaml up -d --build
+#   （同じイメージ名で作られる。レジストリには送らない）
 #
 # ■ リバースプロキシ（Caddy）
 #   この compose の caddy サービスが TLS を担当する（deploy/Caddyfile。値は .env で決める）。

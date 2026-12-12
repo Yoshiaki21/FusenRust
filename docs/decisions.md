@@ -111,7 +111,8 @@
 - **Quadlet（テスト用）はこの PC（127.0.0.1:9090）だけに公開**。開発 PC では 8080 を別のサーバー（llama）が使っているため（ユーザー確認）。
 - **本番は Proxmox VE の fusen-server 専用 LXC の中の Docker**（ユーザー確認）。`deploy/compose.yaml` の待ち受けアドレス・ポート・データの場所・上限は
   `deploy/.env`（`.env.example` をコピー）で変える。既定は 127.0.0.1:8080（Caddy が同じ LXC）。Caddy が別ホストなら `FUSEN_BIND=0.0.0.0` にしてファイアウォールで絞る。
-  データのディレクトリはコンテナのユーザー（uid 10001）が書き込めるようにしておく。LXC でビルドしない場合は `podman save | docker load` でイメージを運ぶ。
+  データのディレクトリはコンテナのユーザー（uid 10001）が書き込めるようにしておく。LXC でビルドしない場合は `podman save | docker load` でイメージを運ぶ
+  （→ 2026-12-12 に変更: 開発 PC でビルドして自分のレジストリに push し、LXC で `docker compose pull` する。イメージ名は compose.yaml の image）。
 - テスト用の HTTP の Transport は `crates/fusen-server/tests/api.rs` に置いた。デスクトップ用は Phase 4 で作る。
 
 ## D-010 Phase 4（デスクトップの同期対応）の実装上の判断（2026-11-23）

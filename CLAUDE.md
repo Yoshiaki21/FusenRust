@@ -74,7 +74,7 @@
 | サーバーの結合テスト（テスト用の HTTP の Transport を含む） | `crates/fusen-server/tests/api.rs` |
 | コンテナのイメージ | `deploy/Containerfile`（ビルド時はメンバーを proto/core/server に絞る） |
 | テスト用サーバー（podman Quadlet、127.0.0.1:9090） | `deploy/fusen-server.container` |
-| 本番用サーバー（Docker compose）とその設定例 | `deploy/compose.yaml`, `deploy/.env.example`（実際の設定は `deploy/.env`、git 管理外） |
+| 本番用サーバー（Docker compose）とその設定例 | `deploy/compose.yaml`（イメージは自分のレジストリ。開発 PC で build・push → LXC で pull）, `deploy/.env.example`（実際の設定は `deploy/.env`、git 管理外） |
 | リバースプロキシ（compose の caddy サービスが読む。値は `.env`） | `deploy/Caddyfile`（同期は 443、管理画面は 9443。D-017） |
 | デスクトップの起動・引数・単一インスタンス | `crates/fusen-desktop/src/main.rs` |
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
@@ -123,12 +123,16 @@ cargo run -p fusen-desktop -- --profile test     # 別の設定・データで�
 # サーバーをローカルで起動（開発 PC の 8080 は使用中なので別のポートで）
 cargo run -p fusen-server -- --listen 127.0.0.1:19191 --data-dir /tmp/fusen-data
 cargo run -p fusen-server -- --data-dir /tmp/fusen-data token create --device test
-# テスト用サーバー（podman Quadlet。ユーザーが常用中）
+# テスト用サーバー（ユーザーの podman Quadlet。127.0.0.1:9090）
 podman build -f deploy/Containerfile -t localhost/fusen-server:latest .
 systemctl --user restart fusen-server
 podman exec fusen-server fusen-server token create --device <端末名>
-# 本番（LXC の中。deploy/.env に FUSEN_DOMAIN と FUSEN_TLS を設定してから）
-docker compose -f deploy/compose.yaml up -d --build
+# 本番のイメージを作ってレジストリに送る（開発 PC。名前は compose.yaml の image）
+podman build -f deploy/Containerfile -t registry.gskraft.com/fusen-server:latest .
+podman push registry.gskraft.com/fusen-server:latest
+# 本番（LXC の中。deploy/.env に FUSEN_DOMAIN と FUSEN_TLS を設定してから）。更新も pull → up -d
+docker compose -f deploy/compose.yaml pull
+docker compose -f deploy/compose.yaml up -d
 docker compose -f deploy/compose.yaml exec fusen-server fusen-server token create --device <端末名>
 # Caddyfile の確認
 podman run --rm -e FUSEN_DOMAIN=x.example -v ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,Z docker.io/library/caddy:2 caddy validate --config /etc/caddy/Caddyfile

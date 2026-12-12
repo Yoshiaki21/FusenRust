@@ -4,6 +4,10 @@
 #   podman build -f deploy/Containerfile -t fusen-server:latest .
 #   docker build -f deploy/Containerfile -t fusen-server:latest .
 #
+# 本番へはレジストリ経由で配る（deploy/compose.yaml の「イメージの配り方」）:
+#   podman build -f deploy/Containerfile -t registry.gskraft.com/fusen-server:latest .
+#   podman push registry.gskraft.com/fusen-server:latest
+#
 # データはすべて /data に置く（fusen.db と blobs/）。ボリュームをマウントして使う。
 
 # ---- ビルド ----
