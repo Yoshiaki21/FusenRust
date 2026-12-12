@@ -10,6 +10,9 @@
 #
 # caddy サービスは network_mode: host で動くので、fusen-server にはホストの 127.0.0.1 で接続する
 # （fusen-server は同期を 127.0.0.1:FUSEN_PORT、管理画面を 127.0.0.1:FUSEN_ADMIN_PORT に公開している）。
+#
+# Caddy は IPv4 と IPv6 の両方で待ち受ける。LXC にグローバル IPv6 があると 80・443・9443 は外から届く（D-018）。
+# 同期はトークンで守る。管理画面は FUSEN_ADMIN_ALLOW に当たらない送信元を 403 にする（IPv6 も同じ）。
 {
 	# ACME の HTTP チャレンジと、http:// から https:// への転送に使う
 	http_port {$CADDY_HTTP_PORT:80}
@@ -35,6 +38,8 @@
 		stream_timeout 24h
 	}
 
+	header Strict-Transport-Security "max-age=31536000"
+
 	encode zstd gzip
 	log {
 		output stdout
@@ -47,8 +52,9 @@
 {$FUSEN_DOMAIN}:{$FUSEN_ADMIN_HTTPS_PORT:9443} {
 	tls {$FUSEN_TLS:internal}
 
-	# 許可した送信元（既定は家の LAN と localhost）以外は断る。
-	# 外から使うのは危険なので、広げるときは IP を絞って指定する（例 FUSEN_ADMIN_ALLOW=192.168.1.0/24）
+	# 許可した送信元（既定は家の LAN と localhost）以外は断る。IPv6 の送信元も、書いた範囲に当たらなければ断る
+	# （private_ranges が含む IPv6 は fd00::/8 と ::1 だけ。グローバル IPv6 は含まない）。
+	# 外から使うときは FUSEN_ADMIN_ALLOW=0.0.0.0/0 ::/0（パスワードは 16 文字以上のランダムな値。使い終わったら無効に戻す）
 	@denied not remote_ip {$FUSEN_ADMIN_ALLOW:private_ranges}
 	respond @denied "このネットワークからは管理画面を使えません" 403
 
@@ -56,11 +62,14 @@
 		max_size 1MB
 	}
 
+	header Strict-Transport-Security "max-age=31536000"
+
 	reverse_proxy 127.0.0.1:{$FUSEN_ADMIN_PORT:9010}
 
-	# 管理画面が無効（fusen-server が 9010 で待ち受けていない）とき
+	# 管理画面が無効（fusen-server が 9010 で待ち受けていない）とき。外から見えるので設定の中身は書かない
+	# （有効にする手順は deploy/.env.example と compose.yaml の説明にある）
 	handle_errors 502 {
-		respond "管理画面は無効です。deploy/.env の FUSEN_ADMIN_LISTEN と FUSEN_ADMIN_PASSWORD を設定して docker compose up -d で作り直してください。" 503
+		respond "管理画面は無効です" 503
 	}
 
 	log {

@@ -49,6 +49,14 @@
 #   別のホストの Caddy を使う場合は caddy サービスを消し、FUSEN_BIND=0.0.0.0 にして
 #   Proxmox のファイアウォールでそのホストからだけ FUSEN_PORT に接続できるようにする
 #
+# ■ 外に公開する（IPv6。D-018）
+#   caddy は IPv4 と IPv6 の両方で待ち受ける（fusen-server の 8080 と管理画面の 9010 は IPv4 の 127.0.0.1 だけ）。
+#   1. FUSEN_DOMAIN の公開 DNS に LXC のグローバル IPv6 の AAAA を置く（プレフィックスが変わる回線なら DDNS で更新する）
+#   2. Proxmox のファイアウォールと家のルーターの IPv6 フィルタで、LXC あての TCP 80・443・9443 を許可する
+#   3. FUSEN_TLS をメールアドレス（Let's Encrypt）にする
+#   4. 管理画面も外から使うなら FUSEN_ADMIN_ALLOW=0.0.0.0/0 ::/0。普段は管理画面を無効にしておく（9443 は 503 を返すだけ）
+#   同期はトークン（256 bit の乱数）で守る。/healthz は認証なしで応答する
+#
 # ■ バックアップ
 #   データは FUSEN_DATA_PATH（既定 deploy/data）にすべてある（fusen.db と blobs/）。
 #   止めてからディレクトリごとコピーするのが確実（動かしたままなら sqlite3 の .backup を使う）。

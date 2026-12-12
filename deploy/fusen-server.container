@@ -15,7 +15,7 @@
 #
 # 管理画面（トークンの発行・無効化など。使うときだけ。D-016）:
 #   ~/.config/containers/systemd/fusen-server.container の下の FUSEN_ADMIN_* の 2 行の # を外し、
-#   パスワード（8 文字以上）を書いて、systemctl --user daemon-reload && systemctl --user restart fusen-server
+#   パスワード（16 文字以上）を書いて、systemctl --user daemon-reload && systemctl --user restart fusen-server
 #   → http://127.0.0.1:9010 。使い終わったら # を戻して、もう一度 daemon-reload と restart
 
 [Unit]

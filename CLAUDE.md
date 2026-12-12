@@ -137,7 +137,7 @@ docker compose -f deploy/compose.yaml exec fusen-server fusen-server token creat
 # Caddyfile の確認
 podman run --rm -e FUSEN_DOMAIN=x.example -v ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,Z docker.io/library/caddy:2 caddy validate --config /etc/caddy/Caddyfile
 # 管理画面をローカルで試す（設定したときだけ起動。http://127.0.0.1:19010）
-FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo run -p fusen-server -- --listen 127.0.0.1:19191 --data-dir /tmp/fusen-data
+FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo run -p fusen-server -- --listen 127.0.0.1:19191 --data-dir /tmp/fusen-data
 ```
 
 ### 6. 既知の制約・注意点
@@ -158,7 +158,8 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<8文字以上> cargo ru
 - Windows: gpui は `start_window_move` / `start_window_resize` が未実装。バーは `window_control_area(Drag)`、右下のつまみはサブクラスの `WM_NCHITTEST`（D-011）
 - Windows: PowerShell 5.1 用の .ps1 に日本語を書くときは UTF-8（BOM 付き）で保存する（BOM なしだと壊れて読まれる）
 - コンテナのビルドは `.dockerignore` / `.containerignore` で target/ を除く（target は数十 GB になる）
-- 管理画面はホストの 127.0.0.1:9010 にだけ公開する（テスト環境の 8081 は使用中なので 9010。D-016）。本番の compose では Caddy が別のポート 9443 で中継し、接続元を `FUSEN_ADMIN_ALLOW`（既定 private_ranges）に絞る（D-017）
+- 管理画面はホストの 127.0.0.1:9010 にだけ公開する（テスト環境の 8081 は使用中なので 9010。D-016）。本番の compose では Caddy が別のポート 9443 で中継し、接続元を `FUSEN_ADMIN_ALLOW`（既定 private_ranges）に絞る（D-017）。外から使うときは `.env` で `0.0.0.0/0 ::/0` に広げる（D-018。そのためログインは全体で直列化・パスワード 16 文字以上）
+- Caddy は IPv4・IPv6 の両方で待ち受ける（グローバル IPv6 があれば 80/443/9443 は外から届く）。fusen-server の 8080 と 9010 は IPv4 の 127.0.0.1 だけ（D-018）
 - compose の caddy は `network_mode: host`（送信元の IP をそのまま見て管理画面の接続元を絞るため）。fusen-server にはホストの 127.0.0.1 でつなぐ
 - 管理画面は `/login` などパスの先頭から使うので、Caddy では別のポートのサイトとして丸ごと中継する（サブパスでは動かない）
 - 完全削除: 使わなくなった PC のトークンを `token revoke` しないと、サーバーからは消えない（その PC の票を待ち続ける。D-014）
