@@ -53,7 +53,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Containerfile
-    image: fusen-server:latest
+    image: registry.gskraft.com/fusen-server:latest
     container_name: fusen-server
     restart: unless-stopped
     environment:
