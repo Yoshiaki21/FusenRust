@@ -45,7 +45,7 @@
 - 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / server / desktop）
 - UI: `gpui-kit`（gpui + gpui-component）を git rev `48e53b1` に固定。gpui は gpui-kit が要求する `gpui-pre =0.3.12`（D-001）。編集時の色分けに `tree-sitter-markdown` を有効化
 - DB: SQLite（rusqlite 0.37、bundled。端末・サーバーとも）
-- core: uuid（v7）、chrono、sha2、mime_guess、thiserror。テストは tempfile・futures-lite
+- core: uuid（v7）、chrono、sha2、mime_guess、thiserror、markdown 1.0.0（表示用の変換。TextView と同じパーサー）。テストは tempfile・futures-lite
 - server: axum 0.8（ws）、tokio、tokio-util、clap、getrandom。テストは reqwest 0.13（json, stream）・tokio-tungstenite
 - desktop の同期: 専用スレッドの tokio、reqwest 0.13（rustls / aws-lc-rs）、tokio-tungstenite 0.30（rustls、OS の証明書）
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
@@ -63,7 +63,7 @@
 | 端末側 DB のスキーマ・マイグレーション | `crates/fusen-core/src/db.rs`（追加は MIGRATIONS の末尾に足すだけ） |
 | 付箋・版・ごみ箱・revert・下書き・配置・同期の記録・完全削除と墓標 | `crates/fusen-core/src/store.rs`（`Store`。完全削除は `purge`。D-014） |
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
-| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`） | `crates/fusen-core/src/markdown.rs` |
+| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示で改行を残す変換（`with_hard_breaks`。D-019） | `crates/fusen-core/src/markdown.rs` |
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |

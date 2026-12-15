@@ -298,6 +298,15 @@
 - 確認: 開発 PC のグローバル IPv6 から試験用の Caddy（`fusen-v6test`、18443/19443）に接続し、private_ranges で 403・`0.0.0.0/0 ::/0` で 200、
   同期の healthz 200・トークンなし 401、Caddy 経由のクッキーに Secure・直接（19010）には無し、誤パスワード並列 5 本で約 5 秒、無効時 503 を確かめた。
 
+## D-019 段落の中の改行をそのまま表示する（2026-12-16、ユーザー要望）
+
+- Markdown（CommonMark）では段落の中のただの改行は空白になり、2 行がつながって見える。付箋では書いたとおりに改行して見えるほうが自然なので変える。
+- gpui-component の TextView にも、使っている `markdown` 1.0.0 にも改行を残す設定がないため、**表示の直前に本文を変換する**（`fusen_core::markdown::with_hard_breaks`）。
+  `markdown` で解析し、文字（`Text`）の中の改行の前にだけ `\`（段落の中の改行）を足す。コードブロック・表・行内コード・HTML・数式は変えない。
+- 保存する本文・履歴・同期・編集中の表示は変えない（変換は表示だけ）。解析できないときは元のまま表示する。
+- 整形表示のチェックボックスは表示用の本文の位置を返すので、`DisplayText::to_source` で元の本文の位置に戻してから書き換える。
+- `markdown` の解析の設定は TextView の既定（GFM ＋ 数式）にそろえる。gpui-kit の rev を上げたときは TextView の `parse_options` を確かめる。
+
 ---
 
 ## Phase 0 検証結果（CachyOS / KDE Plasma 6 / Wayland）

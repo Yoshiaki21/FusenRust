@@ -16,6 +16,7 @@ rusqlite.workspace = true
 sha2.workspace = true
 hex.workspace = true
 mime_guess.workspace = true
+markdown.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

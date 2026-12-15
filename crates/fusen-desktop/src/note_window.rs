@@ -49,6 +49,8 @@ struct EditSession {
 pub struct NoteWindow {
     note_id: Uuid,
     snapshot: Option<NoteSnapshot>,
+    /// 整形表示に渡す本文（改行をそのまま見せるよう変換したもの。D-019）
+    display: Option<markdown::DisplayText>,
     attachments: Vec<AttachmentMeta>,
     always_on_top: bool,
     editing: Option<EditSession>,
@@ -116,6 +118,7 @@ impl NoteWindow {
         let mut this = Self {
             note_id,
             snapshot: None,
+            display: None,
             attachments: Vec::new(),
             always_on_top: false,
             editing: None,
@@ -146,6 +149,7 @@ impl NoteWindow {
         match store.note(self.note_id) {
             Ok(n) => {
                 self.attachments = store.attachments_of(&n).unwrap_or_default();
+                self.display = Some(markdown::with_hard_breaks(&n.content));
                 self.snapshot = Some(n);
             }
             Err(e) => tracing::error!("付箋を読めません: {e}"),
@@ -290,6 +294,10 @@ impl NoteWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(n) = &self.snapshot else { return };
+        // 表示用の本文での位置なので、保存している本文の位置に戻す
+        let Some(marker) = self.display.as_ref().and_then(|d| d.to_source(marker)) else {
+            return;
+        };
         let mut content = n.content.clone();
         if content.get(marker.clone()).is_none() {
             return;
@@ -792,10 +800,10 @@ impl NoteWindow {
 
         let toggle_view = cx.entity().downgrade();
         let link_view = cx.entity().downgrade();
-        let text = if n.content.trim().is_empty() {
-            "*ダブルクリックで編集*".to_string()
-        } else {
-            n.content.clone()
+        let text = match &self.display {
+            _ if n.content.trim().is_empty() => "*ダブルクリックで編集*".to_string(),
+            Some(d) => d.text.clone(),
+            None => n.content.clone(),
         };
         div()
             .id("note-view")

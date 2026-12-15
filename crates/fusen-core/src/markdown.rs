@@ -3,7 +3,12 @@
 //! 参照の形式（`docs/spec.md` 5.2）:
 //! - 画像: `![説明](attachment://<attachment_id>)`
 //! - その他: `[ファイル名](attachment://<attachment_id>)`
+//!
+//! ほかに、表示用に段落の中の改行を残す変換（`with_hard_breaks`。D-019）を置く。
 
+use std::ops::Range;
+
+use markdown::mdast::Node;
 use uuid::Uuid;
 
 use crate::AttachmentMeta;
@@ -151,6 +156,105 @@ fn strip_links(s: &str) -> String {
     out
 }
 
+/// 表示用に変換した本文と、元の本文の位置へ戻すための情報
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayText {
+    /// 表示に渡す本文
+    pub text: String,
+    /// `\` を足した元の本文での位置（昇順）
+    inserted: Vec<usize>,
+}
+
+impl DisplayText {
+    /// 表示用の本文での範囲を、元の本文での範囲に戻す。
+    ///
+    /// 足した `\` を含む範囲は元の本文にないので `None`。
+    pub fn to_source(&self, range: Range<usize>) -> Option<Range<usize>> {
+        if range.start > range.end || range.end > self.text.len() {
+            return None;
+        }
+        // i 番目に足した `\` は、表示用の本文では inserted[i] + i にある
+        let before = |offset: usize| {
+            self.inserted
+                .iter()
+                .enumerate()
+                .take_while(|(i, p)| *p + i < offset)
+                .count()
+        };
+        let (start_count, end_count) = (before(range.start), before(range.end));
+        if start_count != end_count {
+            return None;
+        }
+        Some(range.start - start_count..range.end - end_count)
+    }
+}
+
+/// 段落の中のただの改行（ソフト改行）を、行末の `\`（段落の中の改行）に変えて、
+/// 書いたとおりに改行して表示されるようにする（D-019）。
+///
+/// Markdown として解析し、文字の中の改行だけを変えるので、コードブロック・表・
+/// インラインのコード・HTML などは変えない。保存する本文は変えず、表示にだけ使う。
+/// 解析できないときは元のまま返す。
+pub fn with_hard_breaks(content: &str) -> DisplayText {
+    let unchanged = || DisplayText {
+        text: content.to_string(),
+        inserted: Vec::new(),
+    };
+    // 表示に使う gpui-component の TextView（既定の設定）と同じ構文にそろえる
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    // markdown 1.0.0 は入力によって panic することがある（wooorm/markdown-rs#275）
+    // 解析器の状態は呼び出しの外に残らないので AssertUnwindSafe でよい
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(content, &options)
+    }));
+    let Ok(Ok(root)) = parsed else {
+        return unchanged();
+    };
+
+    let mut inserted = Vec::new();
+    collect_soft_breaks(&root, content, &mut inserted);
+    if inserted.is_empty() {
+        return unchanged();
+    }
+    inserted.sort_unstable();
+    inserted.dedup();
+
+    let mut text = String::with_capacity(content.len() + inserted.len());
+    let mut last = 0;
+    for &p in &inserted {
+        text.push_str(&content[last..p]);
+        text.push('\\');
+        last = p;
+    }
+    text.push_str(&content[last..]);
+    DisplayText { text, inserted }
+}
+
+/// 文字（`Node::Text`）の範囲にある改行の位置（CRLF は CR の位置）を集める。
+fn collect_soft_breaks(node: &Node, content: &str, out: &mut Vec<usize>) {
+    if let Node::Text(t) = node {
+        let Some(pos) = &t.position else { return };
+        let Some(slice) = content.get(pos.start.offset..pos.end.offset) else {
+            return;
+        };
+        for (i, _) in slice.match_indices('\n') {
+            let mut p = pos.start.offset + i;
+            if p > 0 && content.as_bytes()[p - 1] == b'\r' {
+                p -= 1;
+            }
+            out.push(p);
+        }
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_soft_breaks(child, content, out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +323,64 @@ mod tests {
         );
         assert_eq!(display_title("  ", "  \n "), EMPTY_NOTE_TITLE);
         assert_eq!(display_title(&"あ".repeat(100), "").chars().count(), 80);
+    }
+
+    #[test]
+    fn soft_breaks_become_hard_breaks() {
+        let d = with_hard_breaks("一行目\n二行目\n\n次の段落");
+        assert_eq!(d.text, "一行目\\\n二行目\n\n次の段落");
+        // CRLF は CR の前に入れる
+        assert_eq!(with_hard_breaks("a\r\nb").text, "a\\\r\nb");
+        // 強調・引用・リストの中も
+        assert_eq!(with_hard_breaks("**a\nb**").text, "**a\\\nb**");
+        assert_eq!(with_hard_breaks("> a\n> b").text, "> a\\\n> b");
+        assert_eq!(with_hard_breaks("- a\n  b").text, "- a\\\n  b");
+        // 画像の前の改行も残す
+        assert_eq!(
+            with_hard_breaks("文\n![x](attachment://y)").text,
+            "文\\\n![x](attachment://y)"
+        );
+    }
+
+    #[test]
+    fn hard_breaks_leave_other_blocks_alone() {
+        for s in [
+            "```\na\nb\n```",
+            "`a\nb`",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+            "- a\n- b",
+            "# 見出し\n本文",
+            "a  \nb",
+            "a\\\nb",
+            "$$\nx\ny\n$$",
+            "",
+            "一行だけ",
+        ] {
+            assert_eq!(with_hard_breaks(s).text, s, "{s:?}");
+        }
+        // 見出しの後の段落の中の改行だけ変える
+        assert_eq!(
+            with_hard_breaks("# 見出し\n本文\n続き").text,
+            "# 見出し\n本文\\\n続き"
+        );
+    }
+
+    #[test]
+    fn display_ranges_map_back_to_source() {
+        let src = "メモ\n続き\n\n- [ ] やること\n  説明\n- [x] 済み";
+        let d = with_hard_breaks(src);
+        assert_eq!(
+            d.text,
+            "メモ\\\n続き\n\n- [ ] やること\\\n  説明\n- [x] 済み"
+        );
+        for marker in ["- [ ] やること", "- [x] 済み"] {
+            let shown = d.text.find(marker).unwrap();
+            let range = d.to_source(shown..shown + marker.len()).unwrap();
+            assert_eq!(&src[range], marker);
+        }
+        // 足した `\` を含む範囲は戻せない
+        let slash = d.text.find('\\').unwrap();
+        assert_eq!(d.to_source(slash..slash + 1), None);
+        assert_eq!(d.to_source(0..d.text.len() + 1), None);
     }
 }
