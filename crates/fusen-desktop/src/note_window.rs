@@ -35,6 +35,9 @@ gpui_kit::actions!(fusen_note, [PasteAttachment]);
 /// 編集中の下書きを保存する間隔
 const DRAFT_INTERVAL: Duration = Duration::from_secs(3);
 
+/// 本文の画像を付箋に収めるとき、これより低くは縮めない（論理ピクセル。D-020）
+const MIN_IMAGE_HEIGHT: f32 = 48.0;
+
 /// 編集の状態
 struct EditSession {
     /// 編集を始めたときの版の操作 ID（競合の検出用）。
@@ -49,8 +52,12 @@ struct EditSession {
 pub struct NoteWindow {
     note_id: Uuid,
     snapshot: Option<NoteSnapshot>,
-    /// 整形表示に渡す本文（改行をそのまま見せるよう変換したもの。D-019）
+    /// 整形表示に渡す本文（改行をそのまま見せ、画像の幅を指定したもの。D-019, D-020）
     display: Option<markdown::DisplayText>,
+    /// 付箋に収めるために画像に指定している幅（添付 → 論理ピクセル）。空なら縮めていない（D-020）
+    image_widths: HashMap<Uuid, u32>,
+    /// 整形表示のスクロール（表示の高さを測るのに使う）
+    body_scroll: ScrollHandle,
     attachments: Vec<AttachmentMeta>,
     always_on_top: bool,
     editing: Option<EditSession>,
@@ -119,6 +126,8 @@ impl NoteWindow {
             note_id,
             snapshot: None,
             display: None,
+            image_widths: HashMap::new(),
+            body_scroll: ScrollHandle::new(),
             attachments: Vec::new(),
             always_on_top: false,
             editing: None,
@@ -149,14 +158,36 @@ impl NoteWindow {
         match store.note(self.note_id) {
             Ok(n) => {
                 self.attachments = store.attachments_of(&n).unwrap_or_default();
-                self.display = Some(markdown::with_hard_breaks(&n.content));
                 self.snapshot = Some(n);
+                self.rebuild_display();
             }
             Err(e) => tracing::error!("付箋を読めません: {e}"),
         }
         if let Ok(Some(p)) = store.placement(self.note_id) {
             self.always_on_top = p.always_on_top;
         }
+    }
+
+    /// 整形表示に渡す本文を作り直す（本文か画像の幅が変わったとき）
+    fn rebuild_display(&mut self) {
+        let Some(n) = &self.snapshot else { return };
+        let widths = &self.image_widths;
+        self.display = Some(markdown::display_text(&n.content, |url| {
+            let id = Uuid::parse_str(url.strip_prefix(SCHEME)?).ok()?;
+            widths.get(&id).copied()
+        }));
+    }
+
+    /// 前回の描画で測った高さから画像の幅を決め直す。変わったら描き直す（D-020）
+    fn refit_images(&mut self, measure: FitMeasure, images: &[FitImage], cx: &mut Context<Self>) {
+        let next = fit_image_widths(images, &self.image_widths, measure);
+        if !widths_differ(&next, &self.image_widths) {
+            return;
+        }
+        tracing::debug!(?measure, ?next, "画像の幅を決め直す");
+        self.image_widths = next;
+        self.rebuild_display();
+        cx.notify();
     }
 
     /// 保存内容を読み直す（他の操作で変わったとき）
@@ -798,6 +829,22 @@ impl NoteWindow {
             }
         }
 
+        // 付箋に収める計算に使う画像（本文に出てくる順。読み込みが終わったものだけ）
+        let fit_images: Vec<FitImage> = markdown::extract_attachment_refs(&n.content)
+            .into_iter()
+            .filter_map(|id| {
+                let size = images.get(&id.to_string())?.size(0);
+                let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+                (w > 0.0 && h > 0.0).then_some(FitImage {
+                    id,
+                    width: w,
+                    height: h,
+                })
+            })
+            .collect();
+        let fit_view = cx.entity().downgrade();
+        let scroll = self.body_scroll.clone();
+
         let toggle_view = cx.entity().downgrade();
         let link_view = cx.entity().downgrade();
         let text = match &self.display {
@@ -806,9 +853,28 @@ impl NoteWindow {
             None => n.content.clone(),
         };
         div()
+            // 描画のたびに本文の高さを測り、はみ出すなら画像を同じ割合で縮める（D-020）
+            // （track_scroll を付けた div では、子の大きさはスクロールの側に記録される）
+            .on_children_prepainted(move |_, _, cx| {
+                let Some(content) = scroll.bounds_for_item(0) else {
+                    return;
+                };
+                let measure = FitMeasure {
+                    content_width: content.size.width.into(),
+                    content_height: content.size.height.into(),
+                    viewport_height: scroll.bounds().size.height.into(),
+                };
+                let images = fit_images.clone();
+                let view = fit_view.clone();
+                // 描画の途中なので、ビューの更新は後に回す
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |this, cx| this.refit_images(measure, &images, cx));
+                });
+            })
             .id("note-view")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.body_scroll)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -1009,6 +1075,78 @@ impl Render for NoteWindow {
     }
 }
 
+/// 画像を付箋に収める計算に使う、前回の描画で測った大きさ（論理ピクセル）
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitMeasure {
+    /// 本文（TextView）の幅
+    content_width: f32,
+    /// 本文（TextView）の高さ
+    content_height: f32,
+    /// 本文を表示している領域の高さ
+    viewport_height: f32,
+}
+
+/// 本文に表示している画像と、その元の大きさ（論理ピクセル）
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitImage {
+    id: Uuid,
+    width: f32,
+    height: f32,
+}
+
+/// 本文が表示領域に収まるよう、全部の画像を同じ割合で縮めた幅を返す（D-020）。
+///
+/// - 文字の大きさは変えない。文字の部分の高さは「本文の高さ − 今の画像の高さ」で求める
+/// - 今より大きくはしない（縮める必要がなければ空＝幅を指定しない）
+/// - 画像の高さが `MIN_IMAGE_HEIGHT` より低くなるほどは縮めない（そのときはスクロールになる）
+fn fit_image_widths(
+    images: &[FitImage],
+    applied: &HashMap<Uuid, u32>,
+    m: FitMeasure,
+) -> HashMap<Uuid, u32> {
+    if images.is_empty() {
+        return HashMap::new();
+    }
+    if m.content_width <= 0.0 || m.viewport_height <= 0.0 {
+        // まだ測れていない
+        return applied.clone();
+    }
+    // 幅を指定しないときの幅（付箋の幅に収まるよう縮んだ幅）
+    let natural = |i: &FitImage| i.width.min(m.content_width);
+    let height_at = |i: &FitImage, w: f32| w * i.height / i.width;
+    let shown: f32 = images
+        .iter()
+        .map(|i| {
+            let w = applied
+                .get(&i.id)
+                .map_or(natural(i), |w| (*w as f32).min(m.content_width));
+            height_at(i, w)
+        })
+        .sum();
+    let natural_total: f32 = images.iter().map(|i| height_at(i, natural(i))).sum();
+    let text = m.content_height - shown;
+    let mut scale = ((m.viewport_height - text) / natural_total).min(1.0);
+    let lowest = images
+        .iter()
+        .map(|i| height_at(i, natural(i)))
+        .fold(f32::INFINITY, f32::min);
+    scale = scale.max((MIN_IMAGE_HEIGHT / lowest).min(1.0));
+    if scale >= 0.999 {
+        return HashMap::new();
+    }
+    images
+        .iter()
+        .map(|i| (i.id, ((natural(i) * scale).floor() as u32).max(1)))
+        .collect()
+}
+
+/// 画像の幅が変わったか。測った値の誤差で描き直しを繰り返さないよう、1px 以内の違いは同じとみなす
+fn widths_differ(a: &HashMap<Uuid, u32>, b: &HashMap<Uuid, u32>) -> bool {
+    a.len() != b.len()
+        || a.iter()
+            .any(|(id, w)| b.get(id).is_none_or(|v| v.abs_diff(*w) > 1))
+}
+
 /// バイト数を読みやすく
 pub fn human_size(n: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
@@ -1028,7 +1166,63 @@ pub fn human_size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     // gpui_kit::* には gpui の test 属性マクロが含まれ、#[test] と衝突するので必要なものだけ使う
-    use super::human_size;
+    use super::{FitImage, FitMeasure, fit_image_widths, human_size, widths_differ};
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    fn image(w: f32, h: f32) -> FitImage {
+        FitImage {
+            id: Uuid::now_v7(),
+            width: w,
+            height: h,
+        }
+    }
+
+    #[test]
+    fn images_shrink_by_the_same_ratio_to_fit() {
+        // 幅 200 の付箋に、400x300（→ 200x150）と 200x200 の画像。文字は 50
+        let imgs = [image(400.0, 300.0), image(200.0, 200.0)];
+        let m = FitMeasure {
+            content_width: 200.0,
+            content_height: 50.0 + 150.0 + 200.0,
+            viewport_height: 225.0,
+        };
+        let w = fit_image_widths(&imgs, &HashMap::new(), m);
+        // 画像に使えるのは 175。350 → 175 なので半分
+        assert_eq!(w[&imgs[0].id], 100);
+        assert_eq!(w[&imgs[1].id], 100);
+        // 縮めた後に測り直しても変わらない
+        let again = FitMeasure {
+            content_height: 50.0 + 75.0 + 100.0,
+            ..m
+        };
+        assert!(!widths_differ(&fit_image_widths(&imgs, &w, again), &w));
+        // 付箋を広げたら元に戻る（大きくはしない）
+        let bigger = FitMeasure {
+            viewport_height: 1000.0,
+            ..again
+        };
+        assert!(fit_image_widths(&imgs, &w, bigger).is_empty());
+    }
+
+    #[test]
+    fn images_do_not_shrink_below_the_minimum() {
+        let imgs = [image(200.0, 100.0), image(200.0, 100.0)];
+        let m = FitMeasure {
+            content_width: 200.0,
+            content_height: 1000.0 + 200.0,
+            viewport_height: 300.0,
+        };
+        let w = fit_image_widths(&imgs, &HashMap::new(), m);
+        // 高さ 48 まで（幅 96）
+        assert_eq!(w[&imgs[0].id], 96);
+        // 収まっていれば何もしない
+        let fits = FitMeasure {
+            content_height: 250.0,
+            ..m
+        };
+        assert!(fit_image_widths(&imgs, &HashMap::new(), fits).is_empty());
+    }
 
     #[test]
     fn human_sizes() {

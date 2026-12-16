@@ -161,31 +161,42 @@ fn strip_links(s: &str) -> String {
 pub struct DisplayText {
     /// 表示に渡す本文
     pub text: String,
-    /// `\` を足した元の本文での位置（昇順）
-    inserted: Vec<usize>,
+    /// 元の本文に加えた変更（元の本文での位置の昇順。重ならない）
+    edits: Vec<Edit>,
+}
+
+/// 表示用の本文を作るときに、元の本文の `src` の範囲を `len` バイトの文字に置き換えた
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    src: Range<usize>,
+    len: usize,
 }
 
 impl DisplayText {
     /// 表示用の本文での範囲を、元の本文での範囲に戻す。
     ///
-    /// 足した `\` を含む範囲は元の本文にないので `None`。
+    /// 変えた部分（足した `\`・置き換えた画像）にかかる範囲は元の本文にないので `None`。
     pub fn to_source(&self, range: Range<usize>) -> Option<Range<usize>> {
         if range.start > range.end || range.end > self.text.len() {
             return None;
         }
-        // i 番目に足した `\` は、表示用の本文では inserted[i] + i にある
-        let before = |offset: usize| {
-            self.inserted
-                .iter()
-                .enumerate()
-                .take_while(|(i, p)| *p + i < offset)
-                .count()
-        };
-        let (start_count, end_count) = (before(range.start), before(range.end));
-        if start_count != end_count {
-            return None;
+        // 表示用の本文の位置 − 元の本文の位置
+        let mut delta: isize = 0;
+        for e in &self.edits {
+            let shown_start = (e.src.start as isize + delta) as usize;
+            let shown_end = shown_start + e.len;
+            if range.end <= shown_start {
+                // この変更（と後の変更）は範囲より後ろ
+                break;
+            }
+            if range.start < shown_end {
+                // 変えた部分と重なる
+                return None;
+            }
+            delta += e.len as isize - e.src.len() as isize;
         }
-        Some(range.start - start_count..range.end - end_count)
+        let back = |p: usize| (p as isize - delta) as usize;
+        Some(back(range.start)..back(range.end))
     }
 }
 
@@ -196,9 +207,18 @@ impl DisplayText {
 /// インラインのコード・HTML などは変えない。保存する本文は変えず、表示にだけ使う。
 /// 解析できないときは元のまま返す。
 pub fn with_hard_breaks(content: &str) -> DisplayText {
+    display_text(content, |_| None)
+}
+
+/// `with_hard_breaks` と同じ変換に加えて、画像（`![説明](url)`）の表示の幅を指定する。
+///
+/// `image_width` は画像の URL を受け取り、幅（論理ピクセル）を返す。`Some` を返した画像は
+/// 幅を指定した `<img>` に置き換える（付箋に収まるよう画像を縮めるため。D-020）。
+/// `None` を返した画像は変えない。
+pub fn display_text(content: &str, image_width: impl Fn(&str) -> Option<u32>) -> DisplayText {
     let unchanged = || DisplayText {
         text: content.to_string(),
-        inserted: Vec::new(),
+        edits: Vec::new(),
     };
     // 表示に使う gpui-component の TextView（既定の設定）と同じ構文にそろえる
     let mut options = markdown::ParseOptions::gfm();
@@ -213,23 +233,80 @@ pub fn with_hard_breaks(content: &str) -> DisplayText {
         return unchanged();
     };
 
-    let mut inserted = Vec::new();
-    collect_soft_breaks(&root, content, &mut inserted);
-    if inserted.is_empty() {
+    // (元の本文での範囲, 置き換える文字)
+    let mut replaces: Vec<(Range<usize>, String)> = Vec::new();
+    let mut breaks = Vec::new();
+    collect_soft_breaks(&root, content, &mut breaks);
+    replaces.extend(breaks.into_iter().map(|p| (p..p, "\\".to_string())));
+    collect_sized_images(&root, None, &image_width, &mut replaces);
+    if replaces.is_empty() {
         return unchanged();
     }
-    inserted.sort_unstable();
-    inserted.dedup();
+    replaces.sort_by_key(|(r, _)| (r.start, r.end));
+    replaces.dedup_by(|a, b| a.0 == b.0);
 
-    let mut text = String::with_capacity(content.len() + inserted.len());
+    let mut text = String::with_capacity(content.len() + replaces.len() * 8);
+    let mut edits = Vec::with_capacity(replaces.len());
     let mut last = 0;
-    for &p in &inserted {
-        text.push_str(&content[last..p]);
-        text.push('\\');
-        last = p;
+    for (src, with) in replaces {
+        // 重なるもの（ないはず）は飛ばす
+        if src.start < last || content.get(src.clone()).is_none() {
+            continue;
+        }
+        text.push_str(&content[last..src.start]);
+        text.push_str(&with);
+        last = src.end;
+        edits.push(Edit {
+            src,
+            len: with.len(),
+        });
     }
     text.push_str(&content[last..]);
-    DisplayText { text, inserted }
+    DisplayText { text, edits }
+}
+
+/// 幅を指定する画像を `<img>` に置き換える指定を集める。
+///
+/// `parent` は親の節で、段落の先頭の画像かを調べるのに使う。
+fn collect_sized_images(
+    node: &Node,
+    parent: Option<&Node>,
+    image_width: &impl Fn(&str) -> Option<u32>,
+    out: &mut Vec<(Range<usize>, String)>,
+) {
+    if let Node::Image(img) = node {
+        let (Some(pos), Some(width)) = (&img.position, image_width(&img.url)) else {
+            return;
+        };
+        let mut html = format!(
+            "<img src=\"{}\" alt=\"{}\" width=\"{width}\">",
+            escape_attr(&img.url),
+            escape_attr(&img.alt)
+        );
+        // 段落の先頭の `<img>` は、その行が HTML のブロックとして読まれ、続く行まで
+        // HTML として扱われてしまう。後ろに幅のない文字を置いて段落のままにする
+        if let Some(Node::Paragraph(p)) = parent
+            && p.children.len() > 1
+            && p.children.first().is_some_and(|c| std::ptr::eq(c, node))
+        {
+            html.push('\u{200B}');
+        }
+        out.push((pos.start.offset..pos.end.offset, html));
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_sized_images(child, Some(node), image_width, out);
+        }
+    }
+}
+
+/// HTML の属性の値に入れる文字をエスケープする
+fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// 文字（`Node::Text`）の範囲にある改行の位置（CRLF は CR の位置）を集める。
@@ -382,5 +459,55 @@ mod tests {
         let slash = d.text.find('\\').unwrap();
         assert_eq!(d.to_source(slash..slash + 1), None);
         assert_eq!(d.to_source(0..d.text.len() + 1), None);
+    }
+
+    #[test]
+    fn sized_images_become_img_tags() {
+        let src = "前\n\n![写真 \"1\"](attachment://a)\n\n![b](attachment://b)\n";
+        let d = display_text(src, |url| (url == "attachment://a").then_some(120));
+        assert_eq!(
+            d.text,
+            "前\n\n<img src=\"attachment://a\" alt=\"写真 &quot;1&quot;\" width=\"120\">\n\n![b](attachment://b)\n"
+        );
+        // 幅を指定しなければ with_hard_breaks と同じ
+        assert_eq!(display_text(src, |_| None), with_hard_breaks(src));
+    }
+
+    #[test]
+    fn sized_image_at_paragraph_start_stays_in_paragraph() {
+        // 画像の後に同じ段落の行が続くときは、幅のない文字を置いて HTML のブロックにしない
+        let d = display_text("![a](u)\n説明", |_| Some(50));
+        assert_eq!(
+            d.text,
+            "<img src=\"u\" alt=\"a\" width=\"50\">\u{200B}\\\n説明"
+        );
+        // 文の途中の画像には置かない
+        let d = display_text("文 ![a](u)", |_| Some(50));
+        assert_eq!(d.text, "文 <img src=\"u\" alt=\"a\" width=\"50\">");
+        // コードの中の画像の書式は変えない
+        let code = "```\n![a](u)\n```";
+        assert_eq!(display_text(code, |_| Some(50)).text, code);
+    }
+
+    #[test]
+    fn ranges_map_back_across_sized_images() {
+        let src = "![a](attachment://x)\n\n- [ ] やること\n  続き\n- [x] 済み";
+        let d = display_text(src, |_| Some(80));
+        for marker in ["- [ ] やること", "- [x] 済み", "[ ]"] {
+            let shown = d.text.find(marker).unwrap();
+            let range = d.to_source(shown..shown + marker.len()).unwrap();
+            assert_eq!(&src[range], marker);
+        }
+        // 置き換えた画像にかかる範囲は戻せない
+        let img = d.text.find("<img").unwrap();
+        assert_eq!(d.to_source(img..img + 4), None);
+        assert_eq!(d.to_source(img + 1..img + 1), None);
+        // 空の範囲は変えた部分の前後なら戻せる
+        assert_eq!(d.to_source(0..0), Some(0..0));
+        let end = d.text.find('\n').unwrap();
+        assert_eq!(
+            d.to_source(end..end),
+            Some(src.find('\n').unwrap()..src.find('\n').unwrap())
+        );
     }
 }

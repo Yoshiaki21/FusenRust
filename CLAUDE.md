@@ -63,7 +63,7 @@
 | 端末側 DB のスキーマ・マイグレーション | `crates/fusen-core/src/db.rs`（追加は MIGRATIONS の末尾に足すだけ） |
 | 付箋・版・ごみ箱・revert・下書き・配置・同期の記録・完全削除と墓標 | `crates/fusen-core/src/store.rs`（`Store`。完全削除は `purge`。D-014） |
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
-| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示で改行を残す変換（`with_hard_breaks`。D-019） | `crates/fusen-core/src/markdown.rs` |
+| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020） | `crates/fusen-core/src/markdown.rs` |
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |
@@ -78,7 +78,7 @@
 | リバースプロキシ（compose の caddy サービスが読む。値は `.env`） | `deploy/Caddyfile`（同期は 443、管理画面は 9443。D-017） |
 | デスクトップの起動・引数・単一インスタンス | `crates/fusen-desktop/src/main.rs` |
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
-| 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示） | `crates/fusen-desktop/src/note_window.rs` |
+| 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める） | `crates/fusen-desktop/src/note_window.rs` |
 | 管理画面（一覧・ごみ箱と完全削除・履歴・設定・同期状態） | `crates/fusen-desktop/src/manager.rs` |
 | 設定・保存場所・既定サイズ・プロファイル | `crates/fusen-desktop/src/settings.rs` |
 | 付箋の表示色 | `crates/fusen-desktop/src/palette.rs` |
