@@ -80,7 +80,7 @@
 | デスクトップの起動・引数・単一インスタンス | `crates/fusen-desktop/src/main.rs` |
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
 | 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める） | `crates/fusen-desktop/src/note_window.rs` |
-| 管理画面（一覧・ごみ箱と完全削除・履歴・フォルダ（スライドショウの別名・Nextcloud のアカウントとフォルダの選択）・設定・同期状態） | `crates/fusen-desktop/src/manager.rs` |
+| 管理画面（一覧・ごみ箱と完全削除・履歴・フォルダ（スライドショウの別名・Nextcloud のフォルダの選択）・設定（Nextcloud のアカウントを含む）・同期状態） | `crates/fusen-desktop/src/manager.rs` |
 | 設定・保存場所・既定サイズ・プロファイル・スライドショウのフォルダの別名（ローカル・Nextcloud）と Nextcloud のアカウント | `crates/fusen-desktop/src/settings.rs` |
 | 付箋の表示色 | `crates/fusen-desktop/src/palette.rs` |
 | 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |

@@ -3,8 +3,8 @@
 //! - 一覧: 全付箋（タイトル（なければ本文の 1 行目）・色・更新日時・更新した端末・この端末に貼ってあるか）。検索。クリックでデスクトップに表示して前面に出す
 //! - ごみ箱: 削除した付箋と復元・完全に削除（D-014）
 //! - 履歴: 選んだ付箋の版を時系列で表示し、「この版に戻す」で revert 版を作る
-//! - フォルダ: スライドショウの `local:` / `nextcloud:` の別名と、Nextcloud のアカウント（D-021）
-//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、自動起動
+//! - フォルダ: スライドショウの `local:` / `nextcloud:` の別名（D-021）
+//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、Nextcloud のアカウント、自動起動
 
 use fusen_core::{NoteSnapshot, Revision, RevisionKind};
 use gpui_kit::component::{
@@ -31,7 +31,7 @@ pub enum ManagerTab {
     List,
     Trash,
     History,
-    /// スライドショウのフォルダ（ローカル・Nextcloud）と Nextcloud のアカウント（D-021）
+    /// スライドショウのフォルダ（ローカル・Nextcloud）の別名（D-021）
     Folders,
     Settings,
 }
@@ -552,7 +552,7 @@ impl ManagerWindow {
         if !account.is_configured() {
             window.push_notification(
                 Notification::error(
-                    "先に Nextcloud の URL・ユーザー名・アプリパスワードを入力してください",
+                    "先に「設定」タブで Nextcloud の URL・ユーザー名・アプリパスワードを入力してください",
                 ),
                 cx,
             );
@@ -1118,21 +1118,13 @@ impl ManagerWindow {
             .into_any_element()
     }
 
-    /// フォルダタブ: スライドショウの `local:` / `nextcloud:` の別名と、Nextcloud のアカウント
+    /// フォルダタブ: スライドショウの `local:` / `nextcloud:` の別名
     fn render_folders_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let local = self.render_folder_rows(FolderKind::Local, cx);
         let remote = self.render_folder_rows(FolderKind::Nextcloud, cx);
         let browser = self.render_nc_browser(cx);
-        let f = &self.form;
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_xs().text_color(muted).child(text);
-        let field = |label: &str, input: &Entity<InputState>, hint: Option<&'static str>| {
-            v_flex()
-                .gap_1()
-                .child(div().text_sm().child(label.to_string()))
-                .child(Input::new(input))
-                .when_some(hint, |d, h| d.child(note(h)))
-        };
         div()
             .id("folders")
             .size_full()
@@ -1156,40 +1148,10 @@ impl ManagerWindow {
                     .child(
                         div()
                             .font_weight(FontWeight::BOLD)
-                            .child("Nextcloud のアカウント"),
-                    )
-                    .child(note(
-                        "アプリパスワードは Nextcloud の「個人設定」→「セキュリティ」で作ります",
-                    ))
-                    .child(field(
-                        "URL",
-                        &f.nc_url,
-                        Some("例: https://cloud.example.com"),
-                    ))
-                    .child(field("ユーザー名", &f.nc_user, None))
-                    .child(field("アプリパスワード", &f.nc_password, None))
-                    .child(
-                        h_flex().child(
-                            Button::new("check-nextcloud")
-                                .small()
-                                .label(if f.nc_checking {
-                                    "確認しています…"
-                                } else {
-                                    "接続を確認"
-                                })
-                                .disabled(f.nc_checking)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.check_nextcloud(window, cx)
-                                })),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
                             .child("Nextcloud のフォルダ（nextcloud:名前）"),
                     )
                     .child(note(
-                        "「フォルダを追加…」で Nextcloud のフォルダをたどって選びます。\
+                        "「フォルダを追加…」で Nextcloud のフォルダをたどって選びます（アカウントは「設定」タブで登録します）。\
                          名前を付けずに slideshow(nextcloud:/Photos/家族) のようにパスで書くこともできます",
                     ))
                     .child(remote)
@@ -1249,6 +1211,42 @@ impl ManagerWindow {
                     ))
                     .child(div().font_weight(FontWeight::BOLD).child("添付"))
                     .child(field("1 ファイルの上限（MB）", &f.max_attachment_mb, None))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Nextcloud のアカウント"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "スライドショウの slideshow(nextcloud:…) で使います。\
+                                 アプリパスワードは Nextcloud の「個人設定」→「セキュリティ」で作ります",
+                            ),
+                    )
+                    .child(field(
+                        "URL",
+                        &f.nc_url,
+                        Some("例: https://cloud.example.com"),
+                    ))
+                    .child(field("ユーザー名", &f.nc_user, None))
+                    .child(field("アプリパスワード", &f.nc_password, None))
+                    .child(
+                        h_flex().child(
+                            Button::new("check-nextcloud")
+                                .small()
+                                .label(if f.nc_checking {
+                                    "確認しています…"
+                                } else {
+                                    "接続を確認"
+                                })
+                                .disabled(f.nc_checking)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.check_nextcloud(window, cx)
+                                })),
+                        ),
+                    )
                     .child(div().font_weight(FontWeight::BOLD).child("起動"))
                     .child(
                         Checkbox::new("autostart")
