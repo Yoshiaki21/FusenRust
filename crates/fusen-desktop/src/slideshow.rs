@@ -39,33 +39,33 @@ pub fn is_slide_image(mime: &str) -> bool {
 /// 前の行の改行・行頭の空白・行末の改行も含めて置き換え、前後に空行を入れて段落を分ける
 /// （同じ段落の中の文字と一緒にならないよう。独自のブロックは段落 1 つ分を置き換えるため）。
 pub fn display_replacements(content: &str, lines: &[SlideshowLine]) -> Vec<(Range<usize>, String)> {
-    lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            let before = &content[..l.range.start];
-            let indent = before.trim_end_matches([' ', '\t']);
-            let start = if let Some(s) = indent.strip_suffix("\r\n") {
-                s.len()
-            } else if let Some(s) = indent.strip_suffix('\n') {
-                s.len()
-            } else {
-                l.range.start
-            };
-            let rest = &content[l.range.end..];
-            let newline = if rest.starts_with("\r\n") {
-                2
-            } else if rest.starts_with('\n') {
-                1
-            } else {
-                0
-            };
-            (
-                start..l.range.end + newline,
-                format!("\n\n![スライドショウ]({SCHEME}{i})\n\n"),
-            )
-        })
-        .collect()
+    let mut out: Vec<(Range<usize>, String)> = Vec::with_capacity(lines.len());
+    for (i, l) in lines.iter().enumerate() {
+        let before = &content[..l.range.start];
+        let indent = before.trim_end_matches([' ', '\t']);
+        let start = if let Some(s) = indent.strip_suffix("\r\n") {
+            s.len()
+        } else if let Some(s) = indent.strip_suffix('\n') {
+            s.len()
+        } else {
+            l.range.start
+        };
+        // 命令が続けて並ぶと、前の命令の行末の改行と重なるので、前の置き換えの後ろから始める
+        let start = out.last().map_or(start, |(r, _)| start.max(r.end));
+        let rest = &content[l.range.end..];
+        let newline = if rest.starts_with("\r\n") {
+            2
+        } else if rest.starts_with('\n') {
+            1
+        } else {
+            0
+        };
+        out.push((
+            start..l.range.end + newline,
+            format!("\n\n![スライドショウ]({SCHEME}{i})\n\n"),
+        ));
+    }
+    out
 }
 
 /// スライドショウの 1 枚
@@ -151,6 +151,8 @@ pub fn scan_folder(dir: &Path) -> std::io::Result<Vec<Item>> {
 
 /// 1 つのスライドショウの状態
 pub struct Show {
+    /// この付箋の中で区別するための番号（同じ命令を 2 回書いても別のものとして扱う）
+    pub id: u64,
     /// 本文に書いた命令
     pub line: SlideshowLine,
     items: Vec<Item>,
@@ -188,7 +190,9 @@ impl Show {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x9E37_79B9_7F4A_7C15, |d| d.as_nanos() as u64)
             ^ (line.range.start as u64).wrapping_mul(0x2545_F491_4F6C_DD1D);
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut show = Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             line,
             items: Vec::new(),
             order: Vec::new(),
@@ -409,7 +413,12 @@ pub fn render_block(
             })
             .when_some(image.clone(), |d, image| {
                 d.child(
+                    // 枠に対して絶対配置にして枠いっぱいに広げる。流れの中に置くと、高さの 100% が
+                    // 縦横比で決めた枠の高さにならず、縦長の画像が枠からはみ出して下が切れるため
                     img(ImageSource::Render(image))
+                        .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full()
                         .object_fit(ObjectFit::Contain),
                 )
@@ -566,6 +575,15 @@ mod tests {
         let r = display_replacements(content, &lines);
         let d = fusen_core::markdown::display_text(content, |_| None, &r);
         assert_eq!(d.text, format!("前\n\n![スライドショウ]({SCHEME}0)\n\n後"));
+        // 同じ命令が続けて並んでも、両方とも置き換える
+        let content = "slideshow(添付)\nslideshow(添付)\r\nslideshow(添付)";
+        let lines = parse_slideshows(content);
+        let r = display_replacements(content, &lines);
+        let d = fusen_core::markdown::display_text(content, |_| None, &r);
+        for i in 0..3 {
+            assert!(d.text.contains(&format!("({SCHEME}{i})")), "{:?}", d.text);
+        }
+        assert!(!d.text.contains("slideshow("));
         // 段落の先頭・最後・字下げ・CRLF
         for content in [
             "slideshow(添付)",

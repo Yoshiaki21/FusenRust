@@ -325,30 +325,30 @@ impl NoteWindow {
             return;
         }
         show.scanning = true;
-        let text = show.line.text.clone();
+        let id = show.id;
         let task = cx.background_executor().spawn({
             let dir = dir.clone();
             async move { slideshow::scan_folder(&dir) }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| this.local_scanned(&text, &dir, result, cx));
+            let _ = this.update(cx, |this, cx| this.local_scanned(id, &dir, result, cx));
         })
         .detach();
     }
 
     fn local_scanned(
         &mut self,
-        text: &str,
+        id: u64,
         dir: &std::path::Path,
         result: std::io::Result<Vec<slideshow::Item>>,
         cx: &mut Context<Self>,
     ) {
-        // 読んでいる間に本文や設定が変わっていたら、同じ命令・同じフォルダのものに入れる
+        // 読んでいる間に本文や設定が変わっていたら捨てる（同じスライドショウで、同じフォルダのときだけ使う）
         let Some(index) = self
             .slideshows
             .iter()
-            .position(|s| s.line.text == text && s.folder.as_deref() == Some(dir))
+            .position(|s| s.id == id && s.folder.as_deref() == Some(dir))
         else {
             return;
         };
@@ -445,6 +445,7 @@ impl NoteWindow {
         show.generation += 1;
         show.loading = Some((item.key.clone(), size.0));
         let generation = show.generation;
+        let id = show.id;
         let is_jxl = item.mime == "image/jxl";
         let path = item.path.clone();
         let task = cx
@@ -453,7 +454,7 @@ impl NoteWindow {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.slide_loaded(index, generation, item, size.0, result, cx)
+                this.slide_loaded(id, generation, item, size.0, result, cx)
             });
         })
         .detach();
@@ -461,14 +462,15 @@ impl NoteWindow {
 
     fn slide_loaded(
         &mut self,
-        index: usize,
+        id: u64,
         generation: u64,
         item: slideshow::Item,
         width: u32,
         result: anyhow::Result<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(show) = self.slideshows.get_mut(index) else {
+        // 本文が変わって並びが変わっても取り違えないよう、番号で探す
+        let Some(show) = self.slideshows.iter_mut().find(|s| s.id == id) else {
             return;
         };
         if show.generation != generation {
