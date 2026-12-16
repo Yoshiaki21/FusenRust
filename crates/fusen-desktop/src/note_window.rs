@@ -172,10 +172,14 @@ impl NoteWindow {
     fn rebuild_display(&mut self) {
         let Some(n) = &self.snapshot else { return };
         let widths = &self.image_widths;
-        self.display = Some(markdown::display_text(&n.content, |url| {
-            let id = Uuid::parse_str(url.strip_prefix(SCHEME)?).ok()?;
-            widths.get(&id).copied()
-        }));
+        self.display = Some(markdown::display_text(
+            &n.content,
+            |url| {
+                let id = Uuid::parse_str(url.strip_prefix(SCHEME)?).ok()?;
+                widths.get(&id).copied()
+            },
+            &[],
+        ));
     }
 
     /// 前回の描画で測った高さから画像の幅を決め直す。変わったら描き直す（D-020）

@@ -105,11 +105,22 @@ pub const EMPTY_NOTE_TITLE: &str = "（空の付箋）";
 pub fn display_title(title: &str, content: &str) -> String {
     let t = title.trim();
     let t = if t.is_empty() {
-        content
+        // スライドショウの命令の行は名前にしない。命令の行しかなければ「スライドショウ」（D-021）
+        let mut has_slideshow = false;
+        let first = content
             .lines()
+            .filter(|l| {
+                let directive = crate::slideshow::is_directive_line(l);
+                has_slideshow |= directive;
+                !directive
+            })
             .map(plain_line)
-            .find(|l| !l.is_empty())
-            .unwrap_or_default()
+            .find(|l| !l.is_empty());
+        match first {
+            Some(l) => l,
+            None if has_slideshow => crate::slideshow::SLIDESHOW_TITLE.to_string(),
+            None => String::new(),
+        }
     } else {
         t.to_string()
     };
@@ -207,7 +218,7 @@ impl DisplayText {
 /// インラインのコード・HTML などは変えない。保存する本文は変えず、表示にだけ使う。
 /// 解析できないときは元のまま返す。
 pub fn with_hard_breaks(content: &str) -> DisplayText {
-    display_text(content, |_| None)
+    display_text(content, |_| None, &[])
 }
 
 /// `with_hard_breaks` と同じ変換に加えて、画像（`![説明](url)`）の表示の幅を指定する。
@@ -215,21 +226,19 @@ pub fn with_hard_breaks(content: &str) -> DisplayText {
 /// `image_width` は画像の URL を受け取り、幅（論理ピクセル）を返す。`Some` を返した画像は
 /// 幅を指定した `<img>` に置き換える（付箋に収まるよう画像を縮めるため。D-020）。
 /// `None` を返した画像は変えない。
-pub fn display_text(content: &str, image_width: impl Fn(&str) -> Option<u32>) -> DisplayText {
+///
+/// `replace` には、ほかに表示で置き換える範囲（元の本文での範囲と置き換える文字）を渡す
+/// （スライドショウの命令の行など。D-021）。重なるものは先の方を使う。
+pub fn display_text(
+    content: &str,
+    image_width: impl Fn(&str) -> Option<u32>,
+    replace: &[(Range<usize>, String)],
+) -> DisplayText {
     let unchanged = || DisplayText {
         text: content.to_string(),
         edits: Vec::new(),
     };
-    // 表示に使う gpui-component の TextView（既定の設定）と同じ構文にそろえる
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.math_text = true;
-    options.constructs.math_flow = true;
-    // markdown 1.0.0 は入力によって panic することがある（wooorm/markdown-rs#275）
-    // 解析器の状態は呼び出しの外に残らないので AssertUnwindSafe でよい
-    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        markdown::to_mdast(content, &options)
-    }));
-    let Ok(Ok(root)) = parsed else {
+    let Some(root) = parse_mdast(content) else {
         return unchanged();
     };
 
@@ -239,6 +248,7 @@ pub fn display_text(content: &str, image_width: impl Fn(&str) -> Option<u32>) ->
     collect_soft_breaks(&root, content, &mut breaks);
     replaces.extend(breaks.into_iter().map(|p| (p..p, "\\".to_string())));
     collect_sized_images(&root, None, &image_width, &mut replaces);
+    replaces.extend(replace.iter().cloned());
     if replaces.is_empty() {
         return unchanged();
     }
@@ -263,6 +273,23 @@ pub fn display_text(content: &str, image_width: impl Fn(&str) -> Option<u32>) ->
     }
     text.push_str(&content[last..]);
     DisplayText { text, edits }
+}
+
+/// 本文を Markdown の構文木にする。解析できなければ `None`。
+///
+/// 表示に使う gpui-component の TextView（既定の設定）と同じ構文（GFM ＋ 数式）にそろえる。
+/// gpui-kit の rev を上げたときは TextView の `parse_options` を確かめる。
+pub(crate) fn parse_mdast(content: &str) -> Option<Node> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    options.constructs.math_flow = true;
+    // markdown 1.0.0 は入力によって panic することがある（wooorm/markdown-rs#275）
+    // 解析器の状態は呼び出しの外に残らないので AssertUnwindSafe でよい
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        markdown::to_mdast(content, &options)
+    }))
+    .ok()?
+    .ok()
 }
 
 /// 幅を指定する画像を `<img>` に置き換える指定を集める。
@@ -399,6 +426,15 @@ mod tests {
             "地図 と 資料"
         );
         assert_eq!(display_title("  ", "  \n "), EMPTY_NOTE_TITLE);
+        // スライドショウの命令の行は飛ばす
+        assert_eq!(
+            display_title("", "slideshow(添付)\n家族の写真"),
+            "家族の写真"
+        );
+        assert_eq!(
+            display_title("", "slideshow(添付, 3秒)\n"),
+            "スライドショウ"
+        );
         assert_eq!(display_title(&"あ".repeat(100), "").chars().count(), 80);
     }
 
@@ -464,35 +500,35 @@ mod tests {
     #[test]
     fn sized_images_become_img_tags() {
         let src = "前\n\n![写真 \"1\"](attachment://a)\n\n![b](attachment://b)\n";
-        let d = display_text(src, |url| (url == "attachment://a").then_some(120));
+        let d = display_text(src, |url| (url == "attachment://a").then_some(120), &[]);
         assert_eq!(
             d.text,
             "前\n\n<img src=\"attachment://a\" alt=\"写真 &quot;1&quot;\" width=\"120\">\n\n![b](attachment://b)\n"
         );
         // 幅を指定しなければ with_hard_breaks と同じ
-        assert_eq!(display_text(src, |_| None), with_hard_breaks(src));
+        assert_eq!(display_text(src, |_| None, &[]), with_hard_breaks(src));
     }
 
     #[test]
     fn sized_image_at_paragraph_start_stays_in_paragraph() {
         // 画像の後に同じ段落の行が続くときは、幅のない文字を置いて HTML のブロックにしない
-        let d = display_text("![a](u)\n説明", |_| Some(50));
+        let d = display_text("![a](u)\n説明", |_| Some(50), &[]);
         assert_eq!(
             d.text,
             "<img src=\"u\" alt=\"a\" width=\"50\">\u{200B}\\\n説明"
         );
         // 文の途中の画像には置かない
-        let d = display_text("文 ![a](u)", |_| Some(50));
+        let d = display_text("文 ![a](u)", |_| Some(50), &[]);
         assert_eq!(d.text, "文 <img src=\"u\" alt=\"a\" width=\"50\">");
         // コードの中の画像の書式は変えない
         let code = "```\n![a](u)\n```";
-        assert_eq!(display_text(code, |_| Some(50)).text, code);
+        assert_eq!(display_text(code, |_| Some(50), &[]).text, code);
     }
 
     #[test]
     fn ranges_map_back_across_sized_images() {
         let src = "![a](attachment://x)\n\n- [ ] やること\n  続き\n- [x] 済み";
-        let d = display_text(src, |_| Some(80));
+        let d = display_text(src, |_| Some(80), &[]);
         for marker in ["- [ ] やること", "- [x] 済み", "[ ]"] {
             let shown = d.text.find(marker).unwrap();
             let range = d.to_source(shown..shown + marker.len()).unwrap();
@@ -509,5 +545,17 @@ mod tests {
             d.to_source(end..end),
             Some(src.find('\n').unwrap()..src.find('\n').unwrap())
         );
+    }
+
+    #[test]
+    fn extra_replacements_map_back() {
+        let src = "メモ\nslideshow(添付)\n\n- [ ] やること";
+        let start = src.find("slideshow").unwrap();
+        let range = start..start + "slideshow(添付)".len();
+        let d = display_text(src, |_| None, &[(range, "![スライドショウ](x:0)".into())]);
+        assert_eq!(d.text, "メモ\\\n![スライドショウ](x:0)\n\n- [ ] やること");
+        let shown = d.text.find("- [ ]").unwrap();
+        let back = d.to_source(shown..shown + 5).unwrap();
+        assert_eq!(&src[back], "- [ ]");
     }
 }

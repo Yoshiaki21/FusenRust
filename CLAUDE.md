@@ -64,6 +64,7 @@
 | 付箋・版・ごみ箱・revert・下書き・配置・同期の記録・完全削除と墓標 | `crates/fusen-core/src/store.rs`（`Store`。完全削除は `purge`。D-014） |
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
 | `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020） | `crates/fusen-core/src/markdown.rs` |
+| スライドショウの命令の読み取り・添付のワイルドカード・名前の自然順 | `crates/fusen-core/src/slideshow.rs`（D-021） |
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |
