@@ -61,6 +61,10 @@ impl Global for FusenApp {}
 
 /// アプリの状態を作り、保存されている付箋を開く
 pub fn init(cx: &mut App, store: Arc<Store>, paths: AppPaths, settings: Settings) {
+    // トレイに常駐するので、最後のウィンドウ（付箋がないときの管理画面など）を閉じても終了しない。
+    // 終了はトレイの「終了」・`--quit`・ログアウトのときだけ（gpui の既定は Linux / Windows で
+    // 最後のウィンドウを閉じたら終了する）
+    cx.set_quit_mode(QuitMode::Explicit);
     // 同期サービス（別スレッド）。状態や他の端末からの変更はチャンネルで届く
     let (events_tx, events_rx) = async_channel::unbounded::<SyncEvent>();
     let sync = SyncService::start(

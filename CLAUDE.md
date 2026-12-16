@@ -161,6 +161,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - TextView の画像（`<img>` を含む）はクリックを受け取れず、大きさは本文の書式（`<img width>`）でしか指定できない。自分で描きたいものは `markdown_block_parser` / `markdown_block_renderer` の独自のブロックにする（描く関数は `Send + Sync` なので、ビューは `app.rs` から付箋の ID で探す。D-020, D-021）
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
+- gpui は Linux / Windows で最後のウィンドウを閉じると終了するのが既定。トレイ常駐なので `app::init` で `QuitMode::Explicit` にしている（付箋がないときに管理画面を閉じても終了しない）
 - 同期は gpui の実行器ではなく専用スレッドの tokio で動く（reqwest / WebSocket が tokio を必要とするため。D-010）
 - 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server はユーザーの podman の `fusen-server` コンテナ（Quadlet、127.0.0.1:9090）。試験で同名のコンテナ（`fusen-server` / `fusen-caddy`）を起動・削除しない。試験用は別の名前・ポートで動かす
 - 試験でアプリを起動するときは `--profile` を使い、`~/.local/share/fusen-rust` 本体（ユーザーの実データ）は消さない
