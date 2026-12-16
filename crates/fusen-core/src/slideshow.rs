@@ -70,6 +70,8 @@ pub enum SlideSource {
 /// 命令の書き間違い
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlideshowError {
+    /// 閉じ括弧がない
+    MissingCloseParen,
     /// 括弧の中が空
     MissingSource,
     /// 場所が分からない
@@ -91,6 +93,9 @@ pub enum SlideshowError {
 impl fmt::Display for SlideshowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::MissingCloseParen => {
+                write!(f, "閉じ括弧 ) がありません（例: slideshow(添付, 3秒)）")
+            }
             Self::MissingSource => write!(
                 f,
                 "場所を書いてください（添付・nextcloud:/パス・local:名前）"
@@ -146,7 +151,7 @@ pub fn parse_slideshows(content: &str) -> Vec<SlideshowLine> {
                 out.push(SlideshowLine {
                     range: start..start + trimmed.len(),
                     text: trimmed.to_string(),
-                    parsed: parse_args(inner),
+                    parsed: inner.and_then(parse_args),
                 });
             }
             line_start += line.len();
@@ -176,15 +181,25 @@ fn collect_paragraphs(node: &Node, out: &mut Vec<Range<usize>>) {
     }
 }
 
-/// `slideshow(...)` の括弧の中を返す。形が違えば `None`
-fn directive_inner(trimmed: &str) -> Option<&str> {
+/// `slideshow(...)` の括弧の中を返す。命令の形でなければ `None`。
+///
+/// `slideshow(` で始まるのに行のどこにも閉じ括弧がなければ、書き忘れとして `Err` を返す
+/// （何も表示されないと原因に気づきにくいため）。閉じ括弧の後ろに文字が続く行は、
+/// 文の一部とみなして命令として扱わない。
+fn directive_inner(trimmed: &str) -> Option<Result<&str, SlideshowError>> {
     let head = trimmed.get(..KEYWORD.len())?;
     if !head.eq_ignore_ascii_case(KEYWORD) {
         return None;
     }
     let rest = trimmed[KEYWORD.len()..].trim_start();
     let rest = rest.strip_prefix('(').or_else(|| rest.strip_prefix('（'))?;
-    rest.strip_suffix(')').or_else(|| rest.strip_suffix('）'))
+    if let Some(inner) = rest.strip_suffix(')').or_else(|| rest.strip_suffix('）')) {
+        return Some(Ok(inner));
+    }
+    if rest.contains([')', '）']) {
+        return None;
+    }
+    Some(Err(SlideshowError::MissingCloseParen))
 }
 
 /// 括弧の中を読み取る
@@ -559,12 +574,20 @@ mod tests {
         assert!(parse_slideshows("").is_empty());
         assert!(parse_slideshows("slideshow").is_empty());
         assert!(parse_slideshows("slideshow(添付) です").is_empty());
+        // 閉じ括弧の書き忘れは書き間違いとして拾う（全角の開き括弧でも）
+        for text in ["slideshow(local:画像, 5秒", "slideshow（添付、3秒"] {
+            let lines = parse_slideshows(text);
+            assert_eq!(lines.len(), 1, "{text}");
+            assert_eq!(lines[0].text, text);
+            assert_eq!(lines[0].parsed, Err(SlideshowError::MissingCloseParen));
+        }
     }
 
     #[test]
     fn directive_line_check() {
         assert!(is_directive_line("  slideshow(添付)"));
         assert!(is_directive_line("slideshow（なんでも）"));
+        assert!(is_directive_line("slideshow(閉じ忘れ"));
         assert!(!is_directive_line("slideshows(添付)"));
         assert!(!is_directive_line("メモ"));
     }
