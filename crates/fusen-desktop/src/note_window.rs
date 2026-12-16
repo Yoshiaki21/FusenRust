@@ -289,7 +289,7 @@ impl NoteWindow {
                         show.remote = None;
                         show.folder = None;
                         show.status = Some(format!(
-                            "この PC では「{name}」が未登録です（管理画面の設定で登録します）"
+                            "この PC では「{name}」が未登録です（管理画面の「フォルダ」で登録します）"
                         ));
                         show.set_items(Vec::new());
                     }
@@ -304,17 +304,21 @@ impl NoteWindow {
                         }
                     }
                 },
-                SlideSource::Nextcloud { path } => {
+                SlideSource::Nextcloud { name } => {
                     show.folder = None;
-                    let account = &app::settings(cx).nextcloud;
+                    let settings = app::settings(cx);
+                    let account = &settings.nextcloud;
+                    // 別名なら登録したフォルダ、なければパスとして読む
+                    let (path, _) = settings.nextcloud_folder(name);
                     if !account.is_configured() {
                         show.remote = None;
                         show.status = Some(
-                            "Nextcloud が未設定です（管理画面の設定で登録します）".to_string(),
+                            "Nextcloud が未設定です（管理画面の「フォルダ」で登録します）"
+                                .to_string(),
                         );
                         show.set_items(Vec::new());
                     } else {
-                        // アカウントかパスが変わった（初めて・設定を変えた）: 読み直す
+                        // アカウントかフォルダが変わった（初めて・設定を変えた）: 読み直す
                         let mark = format!("{:016x}{path}", hash_of(account));
                         if show.remote.as_ref() != Some(&mark) {
                             show.remote = Some(mark);
@@ -348,14 +352,16 @@ impl NoteWindow {
 
     /// Nextcloud のフォルダの一覧を取る。終わったら画像の一覧を入れ替える
     fn scan_remote(&mut self, index: usize, cx: &mut Context<Self>) {
-        let account = app::settings(cx).nextcloud.clone();
+        let settings = app::settings(cx);
+        let account = settings.nextcloud.clone();
         let service = app::nextcloud(cx);
         let Some(show) = self.slideshows.get_mut(index) else {
             return;
         };
-        let Some(SlideSource::Nextcloud { path }) = show.config().map(|c| c.source.clone()) else {
+        let Some(SlideSource::Nextcloud { name }) = show.config().map(|c| c.source.clone()) else {
             return;
         };
+        let (path, _) = settings.nextcloud_folder(&name);
         if show.scanning {
             return;
         }
@@ -421,8 +427,15 @@ impl NoteWindow {
                         .collect(),
                 );
             }
-            Err(e) => {
+            Err(mut e) => {
                 tracing::warn!("Nextcloud のフォルダを読めません（{place}）: {e}");
+                // 登録していない別名を書いたときは、パスとして読んで見つからない
+                if e.contains("404")
+                    && let Some(SlideSource::Nextcloud { name }) = show.config().map(|c| &c.source)
+                    && !name.trim().starts_with('/')
+                {
+                    e.push_str("。別名なら管理画面の「フォルダ」で登録します");
+                }
                 show.scanned_at = Some(retry_soon);
                 show.offline = None;
                 show.status = Some(format!("Nextcloud を読めません（{place}）: {e}"));

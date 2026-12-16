@@ -9,7 +9,7 @@
 //! slideshow(local:旅行, 1分, 16:9)
 //! ```
 //!
-//! - 1 つ目は場所: `添付`（`attachments`）・`nextcloud:/パス`・`local:別名または絶対パス`
+//! - 1 つ目は場所: `添付`（`attachments`）・`nextcloud:別名または/パス`・`local:別名または絶対パス`
 //! - 2 つ目以降は順不同: 時間（`3秒` / `3s` / `3` / `1分` / `1m`。既定 5 秒）・`ランダム`（`random`）・縦横比（`4:3` など。既定 4:3）
 //! - 全角の括弧・読点・コロンも受け付ける（日本語入力のまま書けるように）
 //!
@@ -61,8 +61,8 @@ pub struct Slideshow {
 pub enum SlideSource {
     /// この付箋の画像の添付。`patterns` が空ならすべて、あればどれかに合うものだけ
     Attachments { patterns: Vec<String> },
-    /// Nextcloud のフォルダ（`/` で始まり、末尾に `/` を付けない。最上位は `/`）
-    Nextcloud { path: String },
+    /// Nextcloud のフォルダ。端末ごとに登録した別名か、`/` から書いたパス（どちらかは端末で決める）
+    Nextcloud { name: String },
     /// ローカルフォルダ。端末ごとに登録した別名か、その PC の絶対パス
     Local { name: String },
 }
@@ -98,11 +98,11 @@ impl fmt::Display for SlideshowError {
             }
             Self::MissingSource => write!(
                 f,
-                "場所を書いてください（添付・nextcloud:/パス・local:名前）"
+                "場所を書いてください（添付・nextcloud:名前・local:名前）"
             ),
             Self::UnknownSource(s) => write!(
                 f,
-                "場所が分かりません: {s}（添付・nextcloud:/パス・local:名前 のどれか）"
+                "場所が分かりません: {s}（添付・nextcloud:名前・local:名前 のどれか）"
             ),
             Self::EmptyLocation(kind) => write!(f, "{kind}: の後にフォルダを書いてください"),
             Self::EmptyPattern => {
@@ -268,16 +268,13 @@ fn parse_source(s: &str) -> Result<SlideSource, SlideshowError> {
             };
             Ok(SlideSource::Attachments { patterns })
         }
-        "nextcloud" => {
-            let r = rest.unwrap_or_default().trim_matches('/');
+        "nextcloud" => match rest {
             // 最上位のフォルダは `nextcloud:/` と書く
-            if rest.is_none_or(|r| r.is_empty()) {
-                return Err(SlideshowError::EmptyLocation("nextcloud"));
-            }
-            Ok(SlideSource::Nextcloud {
-                path: format!("/{r}"),
-            })
-        }
+            Some(r) if !r.is_empty() => Ok(SlideSource::Nextcloud {
+                name: r.to_string(),
+            }),
+            _ => Err(SlideshowError::EmptyLocation("nextcloud")),
+        },
         "local" => match rest {
             Some(r) if !r.is_empty() => Ok(SlideSource::Local {
                 name: r.to_string(),
@@ -445,18 +442,18 @@ mod tests {
         assert_eq!(
             one("slideshow(nextcloud:/Photos/家族/)").unwrap().source,
             SlideSource::Nextcloud {
-                path: "/Photos/家族".into()
+                name: "/Photos/家族/".into()
             }
         );
         assert_eq!(
-            one("slideshow(Nextcloud:Photos)").unwrap().source,
+            one("slideshow(Nextcloud: 家族 )").unwrap().source,
             SlideSource::Nextcloud {
-                path: "/Photos".into()
+                name: "家族".into()
             }
         );
         assert_eq!(
             one("slideshow(nextcloud:/)").unwrap().source,
-            SlideSource::Nextcloud { path: "/".into() }
+            SlideSource::Nextcloud { name: "/".into() }
         );
         assert_eq!(
             one("slideshow(local:旅行)").unwrap().source,

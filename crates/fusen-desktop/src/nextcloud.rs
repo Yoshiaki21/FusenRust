@@ -87,6 +87,7 @@ enum Command {
     List(NextcloudAccount, String, Reply<Listing>),
     Fetch(NextcloudAccount, RemoteFile, (u32, u32), Reply<Fetched>),
     Check(NextcloudAccount, Reply<()>),
+    Folders(NextcloudAccount, String, Reply<Vec<String>>),
 }
 
 /// Nextcloud の通信への窓口（gpui 側が持つ）
@@ -145,6 +146,15 @@ impl NextcloudService {
         self.request(|tx| Command::Check(account, tx))
     }
 
+    /// フォルダの中のサブフォルダの名前を取る（管理画面でフォルダを選ぶとき）
+    pub fn folders(
+        &self,
+        account: NextcloudAccount,
+        path: String,
+    ) -> Receiver<Result<Vec<String>, String>> {
+        self.request(|tx| Command::Folders(account, path, tx))
+    }
+
     fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Receiver<Result<T, String>> {
         let (tx, rx) = async_channel::bounded(1);
         if self.tx.try_send(make(tx.clone())).is_err() {
@@ -179,6 +189,13 @@ async fn run(rx: Receiver<Command>, cache: PathBuf) {
                 Command::Fetch(account, file, size, reply) => {
                     let r = w.fetch(&account, &file, size).await;
                     let _ = reply.send(r.map_err(|e| e.message)).await;
+                }
+                Command::Folders(account, path, reply) => {
+                    let r = match w.propfind(&account, &path, "1").await {
+                        Ok(body) => parse_subfolders(&body),
+                        Err(e) => Err(e.message),
+                    };
+                    let _ = reply.send(r).await;
                 }
                 Command::Check(account, reply) => {
                     let r = w.propfind(&account, "/", "0").await.map(|_| ());
@@ -498,8 +515,27 @@ fn is_remote_image(mime: &str, name: &str) -> bool {
     crate::slideshow::slide_mime_for(Path::new(name)).is_some()
 }
 
-/// PROPFIND の応答から、フォルダ以外の項目を取り出す（名前空間の接頭辞はサーバーで違うので見ない）
+/// PROPFIND の応答から、フォルダ以外の項目を取り出す
 pub fn parse_propfind(xml: &str) -> Result<Vec<RemoteFile>, String> {
+    Ok(parse_entries(xml)?
+        .into_iter()
+        .filter_map(|(f, dir)| (!dir).then_some(f))
+        .collect())
+}
+
+/// PROPFIND（Depth: 1）の応答から、サブフォルダの名前を取り出す（最初の項目は読んだフォルダ自身なので除く）
+pub fn parse_subfolders(xml: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = parse_entries(xml)?
+        .into_iter()
+        .skip(1)
+        .filter_map(|(f, dir)| dir.then_some(f.name))
+        .collect();
+    names.sort_by(|a, b| fusen_core::slideshow::natural_cmp(a, b));
+    Ok(names)
+}
+
+/// PROPFIND の応答の項目を順に取り出す。2 つ目はフォルダか（名前空間の接頭辞はサーバーで違うので見ない）
+fn parse_entries(xml: &str) -> Result<Vec<(RemoteFile, bool)>, String> {
     use quick_xml::events::Event;
 
     #[derive(Default)]
@@ -558,9 +594,7 @@ pub fn parse_propfind(xml: &str) -> Result<Vec<RemoteFile>, String> {
             }
             Ok(Event::End(e)) => match e.local_name().as_ref() {
                 b"response" => {
-                    if let Some(en) = entry.take()
-                        && !en.collection
-                    {
+                    if let Some(en) = entry.take() {
                         let href = en.href.trim().to_string();
                         let name = href
                             .rsplit('/')
@@ -577,13 +611,16 @@ pub fn parse_propfind(xml: &str) -> Result<Vec<RemoteFile>, String> {
                             .unwrap_or_default()
                             .trim()
                             .to_ascii_lowercase();
-                        out.push(RemoteFile {
-                            href,
-                            name,
-                            etag: en.etag.trim().trim_matches('"').to_string(),
-                            file_id: en.file_id.trim().parse().ok(),
-                            mime,
-                        });
+                        out.push((
+                            RemoteFile {
+                                href,
+                                name,
+                                etag: en.etag.trim().trim_matches('"').to_string(),
+                                file_id: en.file_id.trim().parse().ok(),
+                                mime,
+                            },
+                            en.collection,
+                        ));
                     }
                 }
                 b"href" | b"getetag" | b"getcontenttype" | b"fileid" => field = None,
@@ -673,7 +710,8 @@ fn prune_cache(dir: &Path, limit: u64) {
 #[cfg(test)]
 mod tests {
     use super::{
-        NextcloudAccount, base_url, folder_url, parse_propfind, percent_decode, prune_cache,
+        NextcloudAccount, base_url, folder_url, parse_propfind, parse_subfolders, percent_decode,
+        prune_cache,
     };
 
     const SAMPLE: &str = r#"<?xml version="1.0"?>
@@ -709,6 +747,11 @@ mod tests {
         assert_eq!(files[1].name, "a&b.HEIC");
         assert_eq!(files[1].mime, "image/heic");
         assert_eq!(files[1].file_id, None);
+        // サブフォルダ（読んだフォルダ自身は除く）
+        assert_eq!(
+            parse_subfolders(SAMPLE).expect("parse"),
+            vec!["sub".to_string()]
+        );
     }
 
     #[test]

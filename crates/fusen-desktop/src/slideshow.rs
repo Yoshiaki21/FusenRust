@@ -354,7 +354,7 @@ pub fn describe_source(source: &SlideSource) -> String {
     match source {
         SlideSource::Attachments { patterns } if patterns.is_empty() => "添付".into(),
         SlideSource::Attachments { patterns } => format!("添付:{}", patterns.join("|")),
-        SlideSource::Nextcloud { path } => format!("nextcloud:{path}"),
+        SlideSource::Nextcloud { name } => format!("nextcloud:{name}"),
         SlideSource::Local { name } => format!("local:{name}"),
     }
 }

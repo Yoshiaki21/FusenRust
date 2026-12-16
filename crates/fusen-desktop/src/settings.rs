@@ -39,6 +39,8 @@ pub struct Settings {
     pub slideshow_folders: Vec<FolderAlias>,
     /// スライドショウの `nextcloud:` で使うアカウント（この端末だけ。D-021）
     pub nextcloud: NextcloudAccount,
+    /// スライドショウの `nextcloud:別名` で使う Nextcloud のフォルダ（`path` は `/Photos/家族` の形。この端末だけ）
+    pub nextcloud_folders: Vec<FolderAlias>,
 }
 
 /// Nextcloud のアカウント（アプリパスワードで接続する。同期のトークンと同じく平文で保存）
@@ -58,7 +60,13 @@ impl NextcloudAccount {
     }
 }
 
-/// スライドショウのローカルフォルダの別名
+/// Nextcloud のフォルダのパスを `/` で始まり末尾に `/` のない形にする（最上位は `/`）
+pub fn normalize_remote_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.trim().is_empty()).collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// スライドショウのフォルダの別名（ローカルは PC のフォルダ、Nextcloud はそのパス）
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderAlias {
     pub name: String,
@@ -76,6 +84,7 @@ impl Default for Settings {
             autostart: false,
             slideshow_folders: Vec::new(),
             nextcloud: NextcloudAccount::default(),
+            nextcloud_folders: Vec::new(),
         }
     }
 }
@@ -99,6 +108,21 @@ impl Settings {
         }
         let p = Path::new(name);
         p.is_absolute().then(|| p.to_path_buf())
+    }
+
+    /// スライドショウの `nextcloud:` の後ろを、Nextcloud のフォルダのパス（`/Photos/家族` の形）にする。
+    /// 登録した別名（大文字・小文字は区別しない）を先に探し、なければパスとして扱う。
+    /// 戻り値の 2 つ目は別名だったか
+    pub fn nextcloud_folder(&self, name: &str) -> (String, bool) {
+        let name = name.trim();
+        match self
+            .nextcloud_folders
+            .iter()
+            .find(|a| a.name.trim().to_lowercase() == name.to_lowercase())
+        {
+            Some(a) => (normalize_remote_path(&a.path), true),
+            None => (normalize_remote_path(name), false),
+        }
     }
 
     /// 読み込む。なければ既定値。壊れていれば警告して既定値を使う。
@@ -189,6 +213,24 @@ mod tests {
         assert_eq!(partial.max_attachment_mb, 500);
         assert!(partial.slideshow_folders.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nextcloud_folder_aliases() {
+        let s = Settings {
+            nextcloud_folders: vec![FolderAlias {
+                name: "家族".into(),
+                path: "/Photos/家族/".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(s.nextcloud_folder(" 家族 "), ("/Photos/家族".into(), true));
+        assert_eq!(
+            s.nextcloud_folder("/Photos/旅行/"),
+            ("/Photos/旅行".into(), false)
+        );
+        assert_eq!(s.nextcloud_folder("Photos"), ("/Photos".into(), false));
+        assert_eq!(s.nextcloud_folder("/"), ("/".into(), false));
     }
 
     #[test]
