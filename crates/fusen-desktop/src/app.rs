@@ -13,6 +13,7 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::manager::{ManagerTab, ManagerWindow};
+use crate::nextcloud::NextcloudService;
 use crate::note_window::NoteWindow;
 use crate::platform::{self, AppEvent, Command, imp};
 use crate::settings::{AppPaths, DEFAULT_NOTE_HEIGHT, DEFAULT_NOTE_WIDTH, Settings};
@@ -52,6 +53,8 @@ pub struct FusenApp {
     created_here: HashSet<Uuid>,
     sync: SyncService,
     sync_status: SyncStatus,
+    /// スライドショウの Nextcloud の通信（D-021）
+    nextcloud: NextcloudService,
 }
 
 impl Global for FusenApp {}
@@ -73,8 +76,10 @@ pub fn init(cx: &mut App, store: Arc<Store>, paths: AppPaths, settings: Settings
     })
     .detach();
 
+    let nextcloud = NextcloudService::start(&paths.data_dir);
     cx.set_global(FusenApp {
         store,
+        nextcloud,
         paths,
         settings,
         sync,
@@ -112,6 +117,10 @@ pub fn store(cx: &App) -> Arc<Store> {
 
 pub fn settings(cx: &App) -> &Settings {
     &cx.global::<FusenApp>().settings
+}
+
+pub fn nextcloud(cx: &App) -> NextcloudService {
+    cx.global::<FusenApp>().nextcloud.clone()
 }
 
 /// 設定から同期の接続先を作る（URL かトークンが空なら同期しない）

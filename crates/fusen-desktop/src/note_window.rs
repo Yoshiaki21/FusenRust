@@ -28,6 +28,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
 
+use crate::nextcloud::{self, hash_of};
 use crate::settings::{DEFAULT_NOTE_HEIGHT, DEFAULT_NOTE_WIDTH};
 use crate::slideshow::{self, Show, SlideView};
 use crate::{app, images, palette};
@@ -40,6 +41,9 @@ const DRAFT_INTERVAL: Duration = Duration::from_secs(3);
 const SLIDESHOW_TICK: Duration = Duration::from_secs(1);
 /// スライドショウのローカルフォルダを読み直す間隔
 const LOCAL_RESCAN: Duration = Duration::from_secs(3 * 60);
+/// Nextcloud のフォルダを読み直す間隔と、読めなかったときに読み直すまでの時間
+const NEXTCLOUD_RESCAN: Duration = Duration::from_secs(10 * 60);
+const NEXTCLOUD_RETRY: Duration = Duration::from_secs(60);
 
 /// 本文の画像を付箋に収めるとき、これより低くは縮めない（論理ピクセル。D-020）
 const MIN_IMAGE_HEIGHT: f32 = 48.0;
@@ -272,6 +276,7 @@ impl NoteWindow {
                         slideshow::attachment_items(&store, &self.attachments, patterns);
                     show.missing = missing;
                     show.folder = None;
+                    show.remote = None;
                     show.status = Some(if missing > 0 {
                         format!("画像を受信しています（{place}）")
                     } else {
@@ -281,6 +286,7 @@ impl NoteWindow {
                 }
                 SlideSource::Local { name } => match app::settings(cx).slideshow_folder(name) {
                     None => {
+                        show.remote = None;
                         show.folder = None;
                         show.status = Some(format!(
                             "この PC では「{name}」が未登録です（管理画面の設定で登録します）"
@@ -288,6 +294,7 @@ impl NoteWindow {
                         show.set_items(Vec::new());
                     }
                     Some(dir) => {
+                        show.remote = None;
                         if show.folder.as_ref() != Some(&dir) {
                             // フォルダが変わった（初めて・設定を変えた）: 読み直す
                             show.folder = Some(dir);
@@ -297,20 +304,133 @@ impl NoteWindow {
                         }
                     }
                 },
-                SlideSource::Nextcloud { .. } => {
-                    show.status = Some(format!("この場所はまだ表示できません（{place}）"));
-                    show.set_items(Vec::new());
+                SlideSource::Nextcloud { path } => {
+                    show.folder = None;
+                    let account = &app::settings(cx).nextcloud;
+                    if !account.is_configured() {
+                        show.remote = None;
+                        show.status = Some(
+                            "Nextcloud が未設定です（管理画面の設定で登録します）".to_string(),
+                        );
+                        show.set_items(Vec::new());
+                    } else {
+                        // アカウントかパスが変わった（初めて・設定を変えた）: 読み直す
+                        let mark = format!("{:016x}{path}", hash_of(account));
+                        if show.remote.as_ref() != Some(&mark) {
+                            show.remote = Some(mark);
+                            show.offline = None;
+                            show.scanned_at = None;
+                            show.status = Some(format!("Nextcloud を読み込んでいます（{place}）"));
+                            show.set_items(Vec::new());
+                        }
+                    }
                 }
             }
             shows.push(show);
         }
         self.slideshows = shows;
         for i in 0..self.slideshows.len() {
-            if self.slideshows[i].folder.is_some() && self.slideshows[i].scanned_at.is_none() {
-                self.scan_local(i, cx);
+            if self.slideshows[i].scanned_at.is_none() {
+                self.scan_source(i, cx);
             }
             self.ensure_slide(i, cx);
         }
+    }
+
+    /// ローカルフォルダか Nextcloud のフォルダを読む
+    fn scan_source(&mut self, index: usize, cx: &mut Context<Self>) {
+        match self.slideshows.get(index) {
+            Some(s) if s.folder.is_some() => self.scan_local(index, cx),
+            Some(s) if s.remote.is_some() => self.scan_remote(index, cx),
+            _ => {}
+        }
+    }
+
+    /// Nextcloud のフォルダの一覧を取る。終わったら画像の一覧を入れ替える
+    fn scan_remote(&mut self, index: usize, cx: &mut Context<Self>) {
+        let account = app::settings(cx).nextcloud.clone();
+        let service = app::nextcloud(cx);
+        let Some(show) = self.slideshows.get_mut(index) else {
+            return;
+        };
+        let Some(SlideSource::Nextcloud { path }) = show.config().map(|c| c.source.clone()) else {
+            return;
+        };
+        if show.scanning {
+            return;
+        }
+        show.scanning = true;
+        let id = show.id;
+        let mark = show.remote.clone();
+        let rx = service.list(account, path);
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Nextcloud の通信が止まっています".into()));
+            let _ = this.update(cx, |this, cx| this.remote_scanned(id, mark, result, cx));
+        })
+        .detach();
+    }
+
+    fn remote_scanned(
+        &mut self,
+        id: u64,
+        mark: Option<String>,
+        result: Result<nextcloud::Listing, String>,
+        cx: &mut Context<Self>,
+    ) {
+        // 読んでいる間に本文や設定が変わっていたら捨てる
+        let Some(index) = self
+            .slideshows
+            .iter()
+            .position(|s| s.id == id && s.remote.is_some() && s.remote == mark)
+        else {
+            return;
+        };
+        let show = &mut self.slideshows[index];
+        show.scanning = false;
+        let place = show
+            .config()
+            .map(|c| slideshow::describe_source(&c.source))
+            .unwrap_or_default();
+        let now = Instant::now();
+        // うまく読めなかったときは、少し後（1 分後）にもう一度読む
+        let retry_soon = now
+            .checked_sub(NEXTCLOUD_RESCAN - NEXTCLOUD_RETRY)
+            .unwrap_or(now);
+        match result {
+            Ok(listing) => {
+                show.scanned_at = Some(if listing.offline.is_some() {
+                    retry_soon
+                } else {
+                    now
+                });
+                if let Some(why) = &listing.offline {
+                    tracing::info!(
+                        "Nextcloud につながらないので前回の一覧を使います（{place}）: {why}"
+                    );
+                }
+                show.offline = listing.offline;
+                show.status = Some(format!("画像がありません（{place}）"));
+                show.set_items(
+                    listing
+                        .files
+                        .into_iter()
+                        .map(slideshow::Item::from_remote)
+                        .collect(),
+                );
+            }
+            Err(e) => {
+                tracing::warn!("Nextcloud のフォルダを読めません（{place}）: {e}");
+                show.scanned_at = Some(retry_soon);
+                show.offline = None;
+                show.status = Some(format!("Nextcloud を読めません（{place}）: {e}"));
+                show.set_items(Vec::new());
+            }
+        }
+        self.ensure_slide(index, cx);
+        cx.notify();
     }
 
     /// ローカルフォルダを読む（バックグラウンド）。終わったら画像の一覧を入れ替える
@@ -390,12 +510,18 @@ impl NoteWindow {
         }
         let now = Instant::now();
         for i in 0..self.slideshows.len() {
-            // ローカルフォルダは時々読み直す（画像を足した・消したときのため）
-            if self.slideshows[i]
+            // フォルダは時々読み直す（画像を足した・消したときのため）
+            let show = &self.slideshows[i];
+            let every = if show.remote.is_some() {
+                NEXTCLOUD_RESCAN
+            } else {
+                LOCAL_RESCAN
+            };
+            if show
                 .scanned_at
-                .is_some_and(|t| now.duration_since(t) >= LOCAL_RESCAN)
+                .is_some_and(|t| now.duration_since(t) >= every)
             {
-                self.scan_local(i, cx);
+                self.scan_source(i, cx);
             }
             if self.slideshows[i].is_due(now) {
                 self.slideshows[i].advance();
@@ -432,6 +558,8 @@ impl NoteWindow {
             return;
         };
         let size = self.slide_decode_size(aspect);
+        let account = app::settings(cx).nextcloud.clone();
+        let service = app::nextcloud(cx);
         let show = &mut self.slideshows[index];
         let Some(item) = show.current().cloned() else {
             return;
@@ -448,11 +576,28 @@ impl NoteWindow {
         let id = show.id;
         let is_jxl = item.mime == "image/jxl";
         let path = item.path.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { images::decode_fitted(&path, is_jxl, Some(size)) });
+        // Nextcloud の画像は、先に取ってくる（キャッシュにあればすぐ返る）
+        let fetch = item
+            .remote
+            .clone()
+            .map(|file| service.fetch(account, file, size));
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let source = match fetch {
+                None => Ok((path, is_jxl)),
+                Some(rx) => match rx.recv().await {
+                    Ok(Ok(f)) => Ok((f.path, f.is_jxl)),
+                    Ok(Err(e)) => Err(anyhow::anyhow!(e)),
+                    Err(_) => Err(anyhow::anyhow!("Nextcloud の通信が止まっています")),
+                },
+            };
+            let result = match source {
+                Ok((path, is_jxl)) => {
+                    cx.background_executor()
+                        .spawn(async move { images::decode_fitted(&path, is_jxl, Some(size)) })
+                        .await
+                }
+                Err(e) => Err(e),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.slide_loaded(id, generation, item, size.0, result, cx)
             });
@@ -521,16 +666,13 @@ impl NoteWindow {
                         height: 100_000.0 * ah as f32 / aw as f32,
                     });
                     match &config.source {
-                        SlideSource::Attachments { .. } | SlideSource::Local { .. }
-                            if !show.is_empty() =>
-                        {
-                            SlideView::Frame {
-                                image: show.frame.as_ref().map(|(_, img)| img.clone()),
-                                aspect: config.aspect,
-                                width,
-                                paused: show.paused,
-                            }
-                        }
+                        _ if !show.is_empty() => SlideView::Frame {
+                            image: show.frame.as_ref().map(|(_, img)| img.clone()),
+                            aspect: config.aspect,
+                            width,
+                            paused: show.paused,
+                            offline: show.offline.is_some(),
+                        },
                         _ => SlideView::Message {
                             aspect: config.aspect,
                             width,

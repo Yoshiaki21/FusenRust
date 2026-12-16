@@ -3,7 +3,7 @@
 //! - 一覧: 全付箋（タイトル（なければ本文の 1 行目）・色・更新日時・更新した端末・この端末に貼ってあるか）。検索。クリックでデスクトップに表示して前面に出す
 //! - ごみ箱: 削除した付箋と復元・完全に削除（D-014）
 //! - 履歴: 選んだ付箋の版を時系列で表示し、「この版に戻す」で revert 版を作る
-//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、スライドショウのフォルダ、自動起動
+//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、スライドショウのフォルダと Nextcloud、自動起動
 
 use fusen_core::{NoteSnapshot, Revision, RevisionKind};
 use gpui_kit::component::{
@@ -22,7 +22,7 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::platform::imp;
-use crate::settings::{FolderAlias, Settings};
+use crate::settings::{FolderAlias, NextcloudAccount, Settings};
 use crate::{app, palette};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,12 @@ struct SettingsForm {
     autostart: bool,
     /// スライドショウの `local:別名` のフォルダ（D-021）
     folders: Vec<FolderRow>,
+    /// スライドショウの `nextcloud:` のアカウント（D-021）
+    nc_url: Entity<InputState>,
+    nc_user: Entity<InputState>,
+    nc_password: Entity<InputState>,
+    /// 「接続を確認」の最中
+    nc_checking: bool,
 }
 
 /// スライドショウのフォルダの 1 行（別名の入力欄と、選んだフォルダ）
@@ -111,6 +117,14 @@ impl ManagerWindow {
                     path: a.path.clone(),
                 })
                 .collect(),
+            nc_url: input(s.nextcloud.url.clone(), window, cx),
+            nc_user: input(s.nextcloud.user.clone(), window, cx),
+            nc_password: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(s.nextcloud.app_password.clone())
+            }),
+            nc_checking: false,
         };
 
         let subscriptions = vec![
@@ -339,6 +353,7 @@ impl ManagerWindow {
             max_attachment_mb: max_mb,
             autostart: f.autostart,
             slideshow_folders: folders,
+            nextcloud: self.nextcloud_account(cx),
         };
 
         let fusen = cx.global::<app::FusenApp>();
@@ -364,6 +379,47 @@ impl ManagerWindow {
         app::reload_note_windows(cx);
         cx.refresh_windows();
         window.push_notification(Notification::success("設定を保存しました"), cx);
+    }
+
+    /// 入力欄の Nextcloud のアカウント（保存前のものを含む）
+    fn nextcloud_account(&self, cx: &App) -> NextcloudAccount {
+        let f = &self.form;
+        NextcloudAccount {
+            url: f.nc_url.read(cx).value().trim().to_string(),
+            user: f.nc_user.read(cx).value().trim().to_string(),
+            app_password: f.nc_password.read(cx).value().trim().to_string(),
+        }
+    }
+
+    /// 「接続を確認」: 入力中のアカウントで Nextcloud につないでみる（保存はしない）
+    fn check_nextcloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = self.nextcloud_account(cx);
+        if !account.is_configured() {
+            window.push_notification(
+                Notification::error("URL・ユーザー名・アプリパスワードを入力してください"),
+                cx,
+            );
+            return;
+        }
+        self.form.nc_checking = true;
+        cx.notify();
+        let rx = app::nextcloud(cx).check(account);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Nextcloud の通信が止まっています".into()));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.form.nc_checking = false;
+                let note = match result {
+                    Ok(()) => Notification::success("Nextcloud に接続できました"),
+                    Err(e) => Notification::error(format!("Nextcloud に接続できません: {e}")),
+                };
+                window.push_notification(note, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// スライドショウのフォルダを選ぶ。`row` が `None` なら行を足す（名前はフォルダ名）
@@ -400,7 +456,7 @@ impl ManagerWindow {
         .detach();
     }
 
-    fn render_folders(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_folders(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .gap_2()
             .children(self.form.folders.iter().enumerate().map(|(i, row)| {
@@ -445,6 +501,7 @@ impl ManagerWindow {
                         ),
                 ),
             )
+            .into_any_element()
     }
 
     // ------------------------------------------------------------------
@@ -801,6 +858,7 @@ impl ManagerWindow {
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let folders = self.render_folders(cx);
         let f = &self.form;
         let field = |label: &str, input: &Entity<InputState>, note: Option<&str>| {
             v_flex()
@@ -855,7 +913,39 @@ impl ManagerWindow {
                                  名前は全部の PC で同じにし、フォルダは PC ごとに選びます",
                             ),
                     )
-                    .child(self.render_folders(cx))
+                    .child(folders)
+                    .child(div().font_weight(FontWeight::BOLD).child("Nextcloud"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "本文に slideshow(nextcloud:/Photos/家族) と書くと、Nextcloud のフォルダの画像を表示します。\
+                                 アプリパスワードは Nextcloud の「個人設定」→「セキュリティ」で作ります",
+                            ),
+                    )
+                    .child(field(
+                        "URL",
+                        &f.nc_url,
+                        Some("例: https://cloud.example.com"),
+                    ))
+                    .child(field("ユーザー名", &f.nc_user, None))
+                    .child(field("アプリパスワード", &f.nc_password, None))
+                    .child(
+                        h_flex().child(
+                            Button::new("check-nextcloud")
+                                .small()
+                                .label(if f.nc_checking {
+                                    "確認しています…"
+                                } else {
+                                    "接続を確認"
+                                })
+                                .disabled(f.nc_checking)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.check_nextcloud(window, cx)
+                                })),
+                        ),
+                    )
                     .child(div().font_weight(FontWeight::BOLD).child("起動"))
                     .child(
                         Checkbox::new("autostart")

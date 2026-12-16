@@ -37,6 +37,25 @@ pub struct Settings {
     pub autostart: bool,
     /// スライドショウの `local:別名` で使うフォルダ（この端末だけ。D-021）
     pub slideshow_folders: Vec<FolderAlias>,
+    /// スライドショウの `nextcloud:` で使うアカウント（この端末だけ。D-021）
+    pub nextcloud: NextcloudAccount,
+}
+
+/// Nextcloud のアカウント（アプリパスワードで接続する。同期のトークンと同じく平文で保存）
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NextcloudAccount {
+    /// Nextcloud の URL（例: `https://cloud.example.com`。サブパスに置いたものも可）
+    pub url: String,
+    pub user: String,
+    pub app_password: String,
+}
+
+impl NextcloudAccount {
+    /// URL・ユーザー名・アプリパスワードがそろっているか
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty() && !self.user.trim().is_empty() && !self.app_password.is_empty()
+    }
 }
 
 /// スライドショウのローカルフォルダの別名
@@ -56,6 +75,7 @@ impl Default for Settings {
             max_attachment_mb: fusen_core::DEFAULT_MAX_ATTACHMENT_BYTES / 1024 / 1024,
             autostart: false,
             slideshow_folders: Vec::new(),
+            nextcloud: NextcloudAccount::default(),
         }
     }
 }

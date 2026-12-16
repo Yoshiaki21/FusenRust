@@ -16,6 +16,7 @@
 mod app;
 mod images;
 mod manager;
+mod nextcloud;
 mod note_window;
 mod palette;
 mod platform;

@@ -50,7 +50,7 @@
 - desktop の同期: 専用スレッドの tokio、reqwest 0.13（rustls / aws-lc-rs）、tokio-tungstenite 0.30（rustls、OS の証明書）
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
 - desktop の Windows 固有: windows-sys 0.60（Win32 API。付箋ウィンドウ・単一インスタンス・自動起動）、tray-icon 0.26（トレイ。D-002, D-011）
-- その他: jxl-oxide（JXL）、image（PNG/JPEG）、async-channel、dirs、tracing
+- その他: jxl-oxide（JXL）、image（PNG/JPEG/WebP/GIF）、quick-xml（Nextcloud の WebDAV の応答）、async-channel、dirs、tracing
 - 配備: podman（テスト、Quadlet）/ Docker（本番、Proxmox VE の専用 LXC 内。compose に fusen-server と Caddy 2 を入れる。D-017）
 
 ### 3. ディレクトリ構造 / Critical Paths（最重要）
@@ -81,10 +81,11 @@
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
 | 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める） | `crates/fusen-desktop/src/note_window.rs` |
 | 管理画面（一覧・ごみ箱と完全削除・履歴・設定（スライドショウのフォルダを含む）・同期状態） | `crates/fusen-desktop/src/manager.rs` |
-| 設定・保存場所・既定サイズ・プロファイル・スライドショウのフォルダの別名 | `crates/fusen-desktop/src/settings.rs` |
+| 設定・保存場所・既定サイズ・プロファイル・スライドショウのフォルダの別名と Nextcloud のアカウント | `crates/fusen-desktop/src/settings.rs` |
 | 付箋の表示色 | `crates/fusen-desktop/src/palette.rs` |
 | 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |
 | スライドショウの状態・順番・表示（TextView の独自のブロック） | `crates/fusen-desktop/src/slideshow.rs`（D-021。命令の読み取りは core の `slideshow.rs`） |
+| スライドショウの Nextcloud（PROPFIND・プレビュー・キャッシュ・接続の確認。専用スレッドの tokio） | `crates/fusen-desktop/src/nextcloud.rs`（キャッシュは `<データ>/slideshow-cache/`。D-021） |
 | 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態） | `crates/fusen-desktop/src/sync/mod.rs` |
 | サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-desktop/src/sync/http.rs` |
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |

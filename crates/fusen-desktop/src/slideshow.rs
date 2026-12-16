@@ -4,7 +4,7 @@
 //! - 表示用の本文では、命令の行を独立した段落の `![スライドショウ](fusen-slideshow:<番号>)` に
 //!   置き換え、TextView の独自のブロック（`parse_block` / `render_block`）として描く。
 //!   TextView の画像ではクリックを受け取れないため
-//! - 場所は `添付` と `local:`（ローカルフォルダ）を表示する。Nextcloud は後の段階
+//! - 場所は `添付`・`local:`（ローカルフォルダ）・`nextcloud:`（通信は `nextcloud.rs`）
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -20,6 +20,7 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::app;
+use crate::nextcloud::RemoteFile;
 
 /// 表示用の本文でスライドショウを指す URL の接頭辞
 pub const SCHEME: &str = "fusen-slideshow:";
@@ -71,12 +72,28 @@ pub fn display_replacements(content: &str, lines: &[SlideshowLine]) -> Vec<(Rang
 /// スライドショウの 1 枚
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
-    /// 画像を区別する鍵（添付は添付の ID、ローカルフォルダはファイルのパス）
+    /// 画像を区別する鍵（添付は添付の ID、ローカルフォルダはファイルのパス、Nextcloud はパスと etag）
     pub key: String,
     /// ファイル名（順番と「続きから」に使う）
     pub name: String,
+    /// この端末のファイル（Nextcloud は取ってくるまで分からないので空）
     pub path: PathBuf,
     pub mime: String,
+    /// Nextcloud の画像（表示する前に取ってくる）
+    pub remote: Option<RemoteFile>,
+}
+
+impl Item {
+    /// Nextcloud の一覧の 1 つから作る
+    pub fn from_remote(file: RemoteFile) -> Self {
+        Self {
+            key: format!("nextcloud:{}#{}", file.href, file.etag),
+            name: file.name.clone(),
+            path: PathBuf::new(),
+            mime: file.mime.clone(),
+            remote: Some(file),
+        }
+    }
 }
 
 /// 添付からスライドショウの画像を選ぶ。戻り値の 2 つ目は、条件に合うが実体がまだこの端末にない数
@@ -98,6 +115,7 @@ pub fn attachment_items(
                 name: a.file_name.clone(),
                 path,
                 mime: a.mime.clone(),
+                remote: None,
             }),
             _ => {
                 missing += 1;
@@ -144,6 +162,7 @@ pub fn scan_folder(dir: &Path) -> std::io::Result<Vec<Item>> {
             name,
             path,
             mime: mime.to_string(),
+            remote: None,
         });
     }
     Ok(items)
@@ -164,8 +183,13 @@ pub struct Show {
     pub missing: usize,
     /// 画像がないときに枠に出す案内
     pub status: Option<String>,
-    /// ローカルフォルダ: 読んでいるフォルダと、最後に読んだ時刻（読み直しの判断に使う）
+    /// ローカルフォルダ: 読んでいるフォルダ
     pub folder: Option<PathBuf>,
+    /// Nextcloud: 読んでいるアカウントとパス（設定が変わったら読み直すための目印）
+    pub remote: Option<String>,
+    /// Nextcloud につながらず、前回の一覧で表示しているときの理由
+    pub offline: Option<String>,
+    /// フォルダの一覧を最後に読んだ時刻（読み直しの判断に使う）
     pub scanned_at: Option<Instant>,
     pub scanning: bool,
     pub paused: bool,
@@ -200,6 +224,8 @@ impl Show {
             missing,
             status: None,
             folder: None,
+            remote: None,
+            offline: None,
             scanned_at: None,
             scanning: false,
             paused: false,
@@ -347,6 +373,8 @@ pub enum SlideView {
         /// 付箋に収めるために縮めた幅（論理ピクセル。`None` なら本文の幅いっぱい。D-020）
         width: Option<f32>,
         paused: bool,
+        /// Nextcloud につながらず、前回の一覧とキャッシュで表示している
+        offline: bool,
     },
     /// 枠の中に案内を出す（画像がない・まだ使えない場所）
     Message {
@@ -400,6 +428,7 @@ pub fn render_block(
             aspect,
             width,
             paused,
+            offline,
         } => frame_box(*aspect, *width)
             .id(("slideshow", index))
             .cursor_pointer()
@@ -424,6 +453,7 @@ pub fn render_block(
                 )
             })
             .when(*paused, |d| d.child(pause_mark()))
+            .when(*offline, |d| d.child(offline_mark()))
             .into_any_element(),
         SlideView::Message {
             aspect,
@@ -453,6 +483,21 @@ pub fn render_block(
             )
             .into_any_element(),
     }
+}
+
+/// Nextcloud につながらないときの印（左下）
+fn offline_mark() -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom_1()
+        .left_1()
+        .px_1()
+        .rounded_md()
+        .bg(rgba(0x00000080))
+        .text_color(rgb(0xffffff))
+        .text_xs()
+        .whitespace_nowrap()
+        .child("オフライン")
 }
 
 /// 一時停止中の印（右上の縦棒 2 本）
@@ -487,6 +532,7 @@ mod tests {
                 name: n.to_string(),
                 path: PathBuf::from(n),
                 mime: "image/png".into(),
+                remote: None,
             })
             .collect()
     }
