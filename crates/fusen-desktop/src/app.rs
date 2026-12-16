@@ -386,6 +386,19 @@ pub fn activate_note(cx: &mut App, note_id: Uuid) {
     imp::activate_note_window(profile(cx).as_deref(), &caption);
 }
 
+/// 開いている付箋を全部読み直す（設定を変えたとき。スライドショウのフォルダなど）
+pub fn reload_note_windows(cx: &mut App) {
+    let views: Vec<_> = cx
+        .global::<FusenApp>()
+        .notes
+        .values()
+        .map(|o| o.view.clone())
+        .collect();
+    for view in views {
+        view.update(cx, |v, cx| v.reload(cx));
+    }
+}
+
 /// 付箋のスライドショウを一時停止 ⇔ 再開する（スライドショウの画像をクリックしたとき。D-021）
 pub fn toggle_slideshow_pause(cx: &mut App, note_id: Uuid, index: usize) {
     if let Some(open) = cx.global::<FusenApp>().notes.get(&note_id) {

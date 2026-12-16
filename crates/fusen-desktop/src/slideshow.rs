@@ -4,11 +4,11 @@
 //! - 表示用の本文では、命令の行を独立した段落の `![スライドショウ](fusen-slideshow:<番号>)` に
 //!   置き換え、TextView の独自のブロック（`parse_block` / `render_block`）として描く。
 //!   TextView の画像ではクリックを受け取れないため
-//! - 今は場所が `添付` のものだけ表示する（ローカルフォルダ・Nextcloud は後の段階）
+//! - 場所は `添付` と `local:`（ローカルフォルダ）を表示する。Nextcloud は後の段階
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,10 +68,12 @@ pub fn display_replacements(content: &str, lines: &[SlideshowLine]) -> Vec<(Rang
         .collect()
 }
 
-/// スライドショウの 1 枚（今は添付だけ）
+/// スライドショウの 1 枚
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
-    pub attachment_id: Uuid,
+    /// 画像を区別する鍵（添付は添付の ID、ローカルフォルダはファイルのパス）
+    pub key: String,
+    /// ファイル名（順番と「続きから」に使う）
     pub name: String,
     pub path: PathBuf,
     pub mime: String,
@@ -92,7 +94,7 @@ pub fn attachment_items(
         })
         .filter_map(|a| match store.blob_path(a.attachment_id) {
             Ok(Some(path)) => Some(Item {
-                attachment_id: a.attachment_id,
+                key: a.attachment_id.to_string(),
                 name: a.file_name.clone(),
                 path,
                 mime: a.mime.clone(),
@@ -106,6 +108,47 @@ pub fn attachment_items(
     (items, missing)
 }
 
+/// ファイル名の拡張子から、スライドショウに使える画像の形式を返す
+pub fn slide_mime_for(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "jxl" => "image/jxl",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    })
+}
+
+/// ローカルフォルダの画像を集める（サブフォルダは読まない。隠しファイルは除く）。
+/// フォルダの中身が多いときやネットワークのフォルダもあるので、バックグラウンドで呼ぶ
+pub fn scan_folder(dir: &Path) -> std::io::Result<Vec<Item>> {
+    let mut items = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let Some(mime) = slide_mime_for(&path) else {
+            continue;
+        };
+        // リンクの先がファイルかも確かめる
+        if !path.is_file() {
+            continue;
+        }
+        items.push(Item {
+            key: path.to_string_lossy().to_string(),
+            name,
+            path,
+            mime: mime.to_string(),
+        });
+    }
+    Ok(items)
+}
+
 /// 1 つのスライドショウの状態
 pub struct Show {
     /// 本文に書いた命令
@@ -117,16 +160,24 @@ pub struct Show {
     pos: usize,
     /// 条件に合うが実体がまだない添付の数（届いたら一覧を作り直す）
     pub missing: usize,
+    /// 画像がないときに枠に出す案内
+    pub status: Option<String>,
+    /// ローカルフォルダ: 読んでいるフォルダと、最後に読んだ時刻（読み直しの判断に使う）
+    pub folder: Option<PathBuf>,
+    pub scanned_at: Option<Instant>,
+    pub scanning: bool,
     pub paused: bool,
     next_at: Instant,
-    /// 表示中の画像と、その添付
-    pub frame: Option<(Uuid, Arc<RenderImage>)>,
+    /// 表示中の画像と、その鍵
+    pub frame: Option<(String, Arc<RenderImage>)>,
     /// 表示中の画像をデコードしたときの枠の幅（物理ピクセル）。付箋が広がったら読み直す
     pub frame_width: u32,
     /// 読み込みの世代（古い読み込みの結果を捨てるため）
     pub generation: u64,
+    /// 画像の一覧が届いたら続きの位置にする名前（ローカルフォルダは一覧が後から届くため）
+    resume: Option<String>,
     /// 読み込み中の添付と、デコードしている幅（同じ読み込みを重ねないため）
-    pub loading: Option<(Uuid, u32)>,
+    pub loading: Option<(String, u32)>,
     rng: u64,
 }
 
@@ -143,20 +194,23 @@ impl Show {
             order: Vec::new(),
             pos: 0,
             missing,
+            status: None,
+            folder: None,
+            scanned_at: None,
+            scanning: false,
             paused: false,
             next_at: Instant::now(),
             frame: None,
             frame_width: 0,
             generation: 0,
             loading: None,
+            resume: None,
             rng: seed | 1,
         };
-        show.set_items(items);
-        if let (Some(saved), Some(config)) = (saved, show.config())
-            && !config.random
-        {
-            show.pos = resume_position(&show.items, &show.order, saved);
+        if show.config().is_some_and(|c| !c.random) {
+            show.resume = saved.map(str::to_string);
         }
+        show.set_items(items);
         show.restart_timer();
         show
     }
@@ -168,25 +222,25 @@ impl Show {
 
     /// 画像の一覧を入れ替える。表示中の画像が残っていれば、その位置から続ける
     pub fn set_items(&mut self, mut items: Vec<Item>) {
-        items.sort_by(|a, b| {
-            natural_cmp(&a.name, &b.name).then_with(|| a.attachment_id.cmp(&b.attachment_id))
-        });
+        items.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.key.cmp(&b.key)));
         if items == self.items {
             return;
         }
-        let current = self.current().map(|i| i.attachment_id);
+        let current = self.current().map(|i| i.key.clone());
         self.items = items;
         self.order = (0..self.items.len()).collect();
         if self.config().is_some_and(|c| c.random) {
             self.shuffle(None);
         }
         self.pos = current
-            .and_then(|id| {
-                self.order
-                    .iter()
-                    .position(|&i| self.items[i].attachment_id == id)
-            })
+            .and_then(|id| self.order.iter().position(|&i| self.items[i].key == id))
             .unwrap_or(0);
+        // 初めて画像がそろったときは、前回の続きから
+        if !self.items.is_empty()
+            && let Some(saved) = self.resume.take()
+        {
+            self.pos = resume_position(&self.items, &self.order, &saved);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -420,7 +474,7 @@ mod tests {
         names
             .iter()
             .map(|n| Item {
-                attachment_id: Uuid::now_v7(),
+                key: Uuid::now_v7().to_string(),
                 name: n.to_string(),
                 path: PathBuf::from(n),
                 mime: "image/png".into(),
@@ -527,5 +581,42 @@ mod tests {
                     .contains(&format!("\n\n![スライドショウ]({SCHEME}0)\n\n"))
             );
         }
+    }
+
+    #[test]
+    fn scans_images_in_folder_only() {
+        let dir = std::env::temp_dir().join(format!("fusen-scan-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in [
+            "a.JPG",
+            "b.png",
+            "c.txt",
+            ".hidden.png",
+            "sub/d.png",
+            "e.webp",
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut names: Vec<String> = super::scan_folder(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|i| format!("{} {}", i.name, i.mime))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["a.JPG image/jpeg", "b.png image/png", "e.webp image/webp"]
+        );
+        assert!(super::scan_folder(&dir.join("ない")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn resumes_when_items_arrive_later() {
+        let line = parse_slideshows("slideshow(local:旅行)").remove(0);
+        let mut s = Show::new(line, Vec::new(), 0, Some("b.png"));
+        assert!(s.current().is_none());
+        s.set_items(items(&["a.png", "b.png", "c.png"]));
+        assert_eq!(s.current().unwrap().name, "b.png");
     }
 }

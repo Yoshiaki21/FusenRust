@@ -35,6 +35,15 @@ pub struct Settings {
     pub max_attachment_mb: u64,
     /// ログイン時に自動起動するか
     pub autostart: bool,
+    /// スライドショウの `local:別名` で使うフォルダ（この端末だけ。D-021）
+    pub slideshow_folders: Vec<FolderAlias>,
+}
+
+/// スライドショウのローカルフォルダの別名
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderAlias {
+    pub name: String,
+    pub path: String,
 }
 
 impl Default for Settings {
@@ -46,6 +55,7 @@ impl Default for Settings {
             font_family: DEFAULT_FONT.to_string(),
             max_attachment_mb: fusen_core::DEFAULT_MAX_ATTACHMENT_BYTES / 1024 / 1024,
             autostart: false,
+            slideshow_folders: Vec::new(),
         }
     }
 }
@@ -53,6 +63,22 @@ impl Default for Settings {
 impl Settings {
     pub fn max_attachment_bytes(&self) -> u64 {
         self.max_attachment_mb.saturating_mul(1024 * 1024)
+    }
+
+    /// スライドショウの `local:` の後ろを、この端末のフォルダにする。
+    /// 登録した別名（大文字・小文字は区別しない）を先に探し、なければ絶対パスとして扱う。
+    /// どちらでもなければ `None`（この端末では未登録）
+    pub fn slideshow_folder(&self, name: &str) -> Option<PathBuf> {
+        let name = name.trim();
+        if let Some(a) = self
+            .slideshow_folders
+            .iter()
+            .find(|a| a.name.trim().to_lowercase() == name.to_lowercase())
+        {
+            return Some(PathBuf::from(a.path.trim()));
+        }
+        let p = Path::new(name);
+        p.is_absolute().then(|| p.to_path_buf())
     }
 
     /// 読み込む。なければ既定値。壊れていれば警告して既定値を使う。
@@ -141,7 +167,34 @@ mod tests {
         let partial = Settings::load(&path);
         assert_eq!(partial.font_family, "X");
         assert_eq!(partial.max_attachment_mb, 500);
+        assert!(partial.slideshow_folders.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn slideshow_folder_aliases() {
+        let s = Settings {
+            slideshow_folders: vec![FolderAlias {
+                name: "旅行".into(),
+                path: "/home/u/Pictures/旅行".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            s.slideshow_folder(" 旅行 "),
+            Some(PathBuf::from("/home/u/Pictures/旅行"))
+        );
+        assert_eq!(s.slideshow_folder("家族"), None);
+        #[cfg(not(windows))]
+        assert_eq!(
+            s.slideshow_folder("/tmp/写真"),
+            Some(PathBuf::from("/tmp/写真"))
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            s.slideshow_folder(r"D:\写真"),
+            Some(PathBuf::from(r"D:\写真"))
+        );
     }
 
     fn tempfile_dir() -> PathBuf {

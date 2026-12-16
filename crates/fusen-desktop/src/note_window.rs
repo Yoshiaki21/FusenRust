@@ -38,6 +38,8 @@ gpui_kit::actions!(fusen_note, [PasteAttachment]);
 const DRAFT_INTERVAL: Duration = Duration::from_secs(3);
 /// スライドショウの切り替えを確かめる間隔
 const SLIDESHOW_TICK: Duration = Duration::from_secs(1);
+/// スライドショウのローカルフォルダを読み直す間隔
+const LOCAL_RESCAN: Duration = Duration::from_secs(3 * 60);
 
 /// 本文の画像を付箋に収めるとき、これより低くは縮めない（論理ピクセル。D-020）
 const MIN_IMAGE_HEIGHT: f32 = 48.0;
@@ -243,32 +245,137 @@ impl NoteWindow {
         let mut old = std::mem::take(&mut self.slideshows);
         let mut shows = Vec::with_capacity(lines.len());
         for line in lines {
-            let (items, missing) = match line.parsed.as_ref().map(|c| &c.source) {
-                Ok(SlideSource::Attachments { patterns }) => {
-                    slideshow::attachment_items(&store, &self.attachments, patterns)
+            let mut show = match old.iter().position(|s| s.line.text == line.text) {
+                Some(pos) => {
+                    let mut show = old.remove(pos);
+                    show.line = line;
+                    show
                 }
-                _ => (Vec::new(), 0),
+                None => {
+                    let saved = store
+                        .slideshow_position(self.note_id, &line.text)
+                        .unwrap_or_else(|e| {
+                            tracing::warn!("スライドショウの続きの位置を読めません: {e}");
+                            None
+                        });
+                    Show::new(line, Vec::new(), 0, saved.as_deref())
+                }
             };
-            if let Some(pos) = old.iter().position(|s| s.line.text == line.text) {
-                let mut show = old.remove(pos);
-                show.line = line;
-                show.missing = missing;
-                show.set_items(items);
+            let Ok(config) = show.line.parsed.clone() else {
                 shows.push(show);
-            } else {
-                let saved = store
-                    .slideshow_position(self.note_id, &line.text)
-                    .unwrap_or_else(|e| {
-                        tracing::warn!("スライドショウの続きの位置を読めません: {e}");
-                        None
+                continue;
+            };
+            let place = slideshow::describe_source(&config.source);
+            match &config.source {
+                SlideSource::Attachments { patterns } => {
+                    let (items, missing) =
+                        slideshow::attachment_items(&store, &self.attachments, patterns);
+                    show.missing = missing;
+                    show.folder = None;
+                    show.status = Some(if missing > 0 {
+                        format!("画像を受信しています（{place}）")
+                    } else {
+                        format!("画像がありません（{place}）")
                     });
-                shows.push(Show::new(line, items, missing, saved.as_deref()));
+                    show.set_items(items);
+                }
+                SlideSource::Local { name } => match app::settings(cx).slideshow_folder(name) {
+                    None => {
+                        show.folder = None;
+                        show.status = Some(format!(
+                            "この PC では「{name}」が未登録です（管理画面の設定で登録します）"
+                        ));
+                        show.set_items(Vec::new());
+                    }
+                    Some(dir) => {
+                        if show.folder.as_ref() != Some(&dir) {
+                            // フォルダが変わった（初めて・設定を変えた）: 読み直す
+                            show.folder = Some(dir);
+                            show.scanned_at = None;
+                            show.status = Some(format!("フォルダを読み込んでいます（{place}）"));
+                            show.set_items(Vec::new());
+                        }
+                    }
+                },
+                SlideSource::Nextcloud { .. } => {
+                    show.status = Some(format!("この場所はまだ表示できません（{place}）"));
+                    show.set_items(Vec::new());
+                }
             }
+            shows.push(show);
         }
         self.slideshows = shows;
         for i in 0..self.slideshows.len() {
+            if self.slideshows[i].folder.is_some() && self.slideshows[i].scanned_at.is_none() {
+                self.scan_local(i, cx);
+            }
             self.ensure_slide(i, cx);
         }
+    }
+
+    /// ローカルフォルダを読む（バックグラウンド）。終わったら画像の一覧を入れ替える
+    fn scan_local(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(show) = self.slideshows.get_mut(index) else {
+            return;
+        };
+        let Some(dir) = show.folder.clone() else {
+            return;
+        };
+        if show.scanning {
+            return;
+        }
+        show.scanning = true;
+        let text = show.line.text.clone();
+        let task = cx.background_executor().spawn({
+            let dir = dir.clone();
+            async move { slideshow::scan_folder(&dir) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| this.local_scanned(&text, &dir, result, cx));
+        })
+        .detach();
+    }
+
+    fn local_scanned(
+        &mut self,
+        text: &str,
+        dir: &std::path::Path,
+        result: std::io::Result<Vec<slideshow::Item>>,
+        cx: &mut Context<Self>,
+    ) {
+        // 読んでいる間に本文や設定が変わっていたら、同じ命令・同じフォルダのものに入れる
+        let Some(index) = self
+            .slideshows
+            .iter()
+            .position(|s| s.line.text == text && s.folder.as_deref() == Some(dir))
+        else {
+            return;
+        };
+        let show = &mut self.slideshows[index];
+        show.scanning = false;
+        show.scanned_at = Some(Instant::now());
+        let place = show
+            .config()
+            .map(|c| slideshow::describe_source(&c.source))
+            .unwrap_or_default();
+        match result {
+            Ok(items) => {
+                show.status = Some(format!("画像がありません（{place}）"));
+                show.set_items(items);
+            }
+            Err(e) => {
+                tracing::warn!("スライドショウのフォルダを読めません（{dir:?}）: {e}");
+                show.status = Some(if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("フォルダが見つかりません（{}）", dir.display())
+                } else {
+                    format!("フォルダを読めません（{}）: {e}", dir.display())
+                });
+                show.set_items(Vec::new());
+            }
+        }
+        self.ensure_slide(index, cx);
+        cx.notify();
     }
 
     /// 1 秒ごと: 時間が来たスライドショウを次へ進める
@@ -283,6 +390,13 @@ impl NoteWindow {
         }
         let now = Instant::now();
         for i in 0..self.slideshows.len() {
+            // ローカルフォルダは時々読み直す（画像を足した・消したときのため）
+            if self.slideshows[i]
+                .scanned_at
+                .is_some_and(|t| now.duration_since(t) >= LOCAL_RESCAN)
+            {
+                self.scan_local(i, cx);
+            }
             if self.slideshows[i].is_due(now) {
                 self.slideshows[i].advance();
                 self.ensure_slide(i, cx);
@@ -322,17 +436,14 @@ impl NoteWindow {
         let Some(item) = show.current().cloned() else {
             return;
         };
-        let shown = show
-            .frame
-            .as_ref()
-            .is_some_and(|(id, _)| *id == item.attachment_id);
+        let shown = show.frame.as_ref().is_some_and(|(key, _)| *key == item.key);
         if (shown && show.frame_width >= size.0)
-            || show.loading == Some((item.attachment_id, size.0))
+            || show.loading.as_ref() == Some(&(item.key.clone(), size.0))
         {
             return;
         }
         show.generation += 1;
-        show.loading = Some((item.attachment_id, size.0));
+        show.loading = Some((item.key.clone(), size.0));
         let generation = show.generation;
         let is_jxl = item.mime == "image/jxl";
         let path = item.path.clone();
@@ -366,7 +477,7 @@ impl NoteWindow {
         show.loading = None;
         match result {
             Ok(image) => {
-                show.frame = Some((item.attachment_id, image));
+                show.frame = Some((item.key.clone(), image));
                 show.frame_width = width;
                 // 続きから表示できるよう、表示した画像の名前を覚える（ランダムのときは覚えない）
                 if show.config().is_some_and(|c| !c.random)
@@ -407,27 +518,21 @@ impl NoteWindow {
                         width: 100_000.0,
                         height: 100_000.0 * ah as f32 / aw as f32,
                     });
-                    let place = slideshow::describe_source(&config.source);
                     match &config.source {
-                        SlideSource::Attachments { .. } if !show.is_empty() => SlideView::Frame {
-                            image: show.frame.as_ref().map(|(_, img)| img.clone()),
-                            aspect: config.aspect,
-                            width,
-                            paused: show.paused,
-                        },
-                        SlideSource::Attachments { .. } => SlideView::Message {
-                            aspect: config.aspect,
-                            width,
-                            text: if show.missing > 0 {
-                                format!("画像を受信しています（{place}）")
-                            } else {
-                                format!("画像がありません（{place}）")
-                            },
-                        },
+                        SlideSource::Attachments { .. } | SlideSource::Local { .. }
+                            if !show.is_empty() =>
+                        {
+                            SlideView::Frame {
+                                image: show.frame.as_ref().map(|(_, img)| img.clone()),
+                                aspect: config.aspect,
+                                width,
+                                paused: show.paused,
+                            }
+                        }
                         _ => SlideView::Message {
                             aspect: config.aspect,
                             width,
-                            text: format!("この場所はまだ表示できません（{place}）"),
+                            text: show.status.clone().unwrap_or_default(),
                         },
                     }
                 }

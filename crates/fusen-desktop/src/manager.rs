@@ -3,7 +3,7 @@
 //! - 一覧: 全付箋（タイトル（なければ本文の 1 行目）・色・更新日時・更新した端末・この端末に貼ってあるか）。検索。クリックでデスクトップに表示して前面に出す
 //! - ごみ箱: 削除した付箋と復元・完全に削除（D-014）
 //! - 履歴: 選んだ付箋の版を時系列で表示し、「この版に戻す」で revert 版を作る
-//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、自動起動
+//! - 設定: サーバー URL・トークン・端末名、フォント、添付の上限、スライドショウのフォルダ、自動起動
 
 use fusen_core::{NoteSnapshot, Revision, RevisionKind};
 use gpui_kit::component::{
@@ -22,7 +22,7 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::platform::imp;
-use crate::settings::Settings;
+use crate::settings::{FolderAlias, Settings};
 use crate::{app, palette};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,14 @@ struct SettingsForm {
     font_family: Entity<InputState>,
     max_attachment_mb: Entity<InputState>,
     autostart: bool,
+    /// スライドショウの `local:別名` のフォルダ（D-021）
+    folders: Vec<FolderRow>,
+}
+
+/// スライドショウのフォルダの 1 行（別名の入力欄と、選んだフォルダ）
+struct FolderRow {
+    name: Entity<InputState>,
+    path: String,
 }
 
 pub struct ManagerWindow {
@@ -95,6 +103,14 @@ impl ManagerWindow {
             font_family: input(s.font_family.clone(), window, cx),
             max_attachment_mb: input(s.max_attachment_mb.to_string(), window, cx),
             autostart: s.autostart,
+            folders: s
+                .slideshow_folders
+                .iter()
+                .map(|a| FolderRow {
+                    name: input(a.name.clone(), window, cx),
+                    path: a.path.clone(),
+                })
+                .collect(),
         };
 
         let subscriptions = vec![
@@ -286,6 +302,30 @@ impl ManagerWindow {
                 return;
             }
         };
+        let mut folders: Vec<FolderAlias> = Vec::new();
+        for row in &f.folders {
+            let name = read(&row.name, cx);
+            let error = if name.is_empty() {
+                Some("スライドショウのフォルダの名前を入力してください".to_string())
+            } else if folders
+                .iter()
+                .any(|a| a.name.to_lowercase() == name.to_lowercase())
+            {
+                Some(format!(
+                    "スライドショウのフォルダの名前「{name}」が重複しています"
+                ))
+            } else {
+                None
+            };
+            if let Some(msg) = error {
+                window.push_notification(Notification::error(msg), cx);
+                return;
+            }
+            folders.push(FolderAlias {
+                name,
+                path: row.path.clone(),
+            });
+        }
         let font = read(&f.font_family, cx);
         let new = Settings {
             server_url: read(&f.server_url, cx),
@@ -298,6 +338,7 @@ impl ManagerWindow {
             },
             max_attachment_mb: max_mb,
             autostart: f.autostart,
+            slideshow_folders: folders,
         };
 
         let fusen = cx.global::<app::FusenApp>();
@@ -319,9 +360,91 @@ impl ManagerWindow {
         cx.global_mut::<app::FusenApp>().settings = new;
         // 同期の接続先を更新する（URL・トークンが空なら同期を止める）
         app::apply_settings(cx);
-        // フォントなどを付箋に反映する
+        // フォントなどを付箋に反映する。スライドショウのフォルダも読み直す
+        app::reload_note_windows(cx);
         cx.refresh_windows();
         window.push_notification(Notification::success("設定を保存しました"), cx);
+    }
+
+    /// スライドショウのフォルダを選ぶ。`row` が `None` なら行を足す（名前はフォルダ名）
+    fn pick_folder(&mut self, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("選ぶ".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let path = dir.to_string_lossy().to_string();
+                match row.and_then(|i| this.form.folders.get_mut(i)) {
+                    Some(r) => r.path = path,
+                    None => {
+                        let name = dir
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+                        this.form.folders.push(FolderRow { name, path });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_folders(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_2()
+            .children(self.form.folders.iter().enumerate().map(|(i, row)| {
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(140.)).child(Input::new(&row.name).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .truncate()
+                            .child(row.path.clone()),
+                    )
+                    .child(
+                        Button::new(("folder-change", i))
+                            .small()
+                            .label("変更…")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_folder(Some(i), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new(("folder-remove", i))
+                            .small()
+                            .label("削除")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if i < this.form.folders.len() {
+                                    this.form.folders.remove(i);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .child(
+                h_flex().child(
+                    Button::new("folder-add")
+                        .small()
+                        .label("フォルダを追加…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.pick_folder(None, window, cx)),
+                        ),
+                ),
+            )
     }
 
     // ------------------------------------------------------------------
@@ -718,6 +841,21 @@ impl ManagerWindow {
                     ))
                     .child(div().font_weight(FontWeight::BOLD).child("添付"))
                     .child(field("1 ファイルの上限（MB）", &f.max_attachment_mb, None))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child("スライドショウのフォルダ"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                "本文に slideshow(local:名前) と書くと、この PC で選んだフォルダの画像を表示します。\
+                                 名前は全部の PC で同じにし、フォルダは PC ごとに選びます",
+                            ),
+                    )
+                    .child(self.render_folders(cx))
                     .child(div().font_weight(FontWeight::BOLD).child("起動"))
                     .child(
                         Checkbox::new("autostart")
