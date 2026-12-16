@@ -83,7 +83,8 @@
 | 管理画面（一覧・ごみ箱と完全削除・履歴・設定・同期状態） | `crates/fusen-desktop/src/manager.rs` |
 | 設定・保存場所・既定サイズ・プロファイル | `crates/fusen-desktop/src/settings.rs` |
 | 付箋の表示色 | `crates/fusen-desktop/src/palette.rs` |
-| 画像のデコードとキャッシュ | `crates/fusen-desktop/src/images.rs` |
+| 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |
+| スライドショウの状態・順番・表示（TextView の独自のブロック） | `crates/fusen-desktop/src/slideshow.rs`（D-021。命令の読み取りは core の `slideshow.rs`） |
 | 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態） | `crates/fusen-desktop/src/sync/mod.rs` |
 | サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-desktop/src/sync/http.rs` |
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |
@@ -156,6 +157,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - 新しく開いた付箋は位置が決まるまで KWin で透明（opacity 0）にし、動く様子を見せない（D-008）。この端末で作った付箋は最前面で始める（D-007）
 - gpui-component の Root は Linux の CSD ウィンドウに 20px の影を付ける。KWin の位置・サイズは影の内側なので、ウィンドウは影の分大きく開く（`app.rs` の `CSD_SHADOW`。Windows は影なしで 0）
 - gpui の `RenderImage` は BGRA。RGBA の画像は R と B を入れ替えて渡す
+- TextView の画像（`<img>` を含む）はクリックを受け取れず、大きさは本文の書式（`<img width>`）でしか指定できない。自分で描きたいものは `markdown_block_parser` / `markdown_block_renderer` の独自のブロックにする（描く関数は `Send + Sync` なので、ビューは `app.rs` から付箋の ID で探す。D-020, D-021）
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
 - 同期は gpui の実行器ではなく専用スレッドの tokio で動く（reqwest / WebSocket が tokio を必要とするため。D-010）

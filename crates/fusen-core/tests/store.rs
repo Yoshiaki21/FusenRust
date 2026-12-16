@@ -442,6 +442,8 @@ fn purge_removes_rows_and_unused_blobs() {
     s.add_attachment(id, shared.attachment_id, None).unwrap();
     s.save_draft(id, "下書き").unwrap();
     s.ensure_placement(id, 200.0, 200.0).unwrap();
+    s.set_slideshow_position(id, "slideshow(添付)", "own.png")
+        .unwrap();
 
     // 同じ中身の添付を持つ別の付箋
     let other = s.create_note("残す", color::YELLOW).unwrap().note_id;
@@ -457,6 +459,11 @@ fn purge_removes_rows_and_unused_blobs() {
     assert!(s.list_trash().unwrap().is_empty());
     assert!(s.drafts().unwrap().is_empty());
     assert!(s.placement(id).unwrap().is_none());
+    assert!(
+        s.slideshow_position(id, "slideshow(添付)")
+            .unwrap()
+            .is_none()
+    );
     assert!(
         s.pending_revisions()
             .unwrap()
@@ -479,4 +486,34 @@ fn purge_removes_rows_and_unused_blobs() {
     assert!(s.unreported_purges().unwrap().is_empty());
     // 他の付箋はそのまま
     assert_eq!(s.note(other).unwrap().content, "残す");
+}
+
+#[test]
+fn slideshow_positions_are_kept_per_directive() {
+    let (_d, s) = open();
+    let id = s
+        .create_note("slideshow(添付)", color::YELLOW)
+        .unwrap()
+        .note_id;
+    assert_eq!(s.slideshow_position(id, "slideshow(添付)").unwrap(), None);
+    s.set_slideshow_position(id, "slideshow(添付)", "画像2.jpg")
+        .unwrap();
+    s.set_slideshow_position(id, "slideshow(添付, 3秒)", "画像9.jpg")
+        .unwrap();
+    s.set_slideshow_position(id, "slideshow(添付)", "画像3.jpg")
+        .unwrap();
+    assert_eq!(
+        s.slideshow_position(id, "slideshow(添付)")
+            .unwrap()
+            .as_deref(),
+        Some("画像3.jpg")
+    );
+    assert_eq!(
+        s.slideshow_position(id, "slideshow(添付, 3秒)")
+            .unwrap()
+            .as_deref(),
+        Some("画像9.jpg")
+    );
+    // 同期の対象ではない（版を作らない）
+    assert_eq!(s.history(id).unwrap().len(), 1);
 }

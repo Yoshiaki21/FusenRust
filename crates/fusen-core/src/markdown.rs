@@ -229,6 +229,7 @@ pub fn with_hard_breaks(content: &str) -> DisplayText {
 ///
 /// `replace` には、ほかに表示で置き換える範囲（元の本文での範囲と置き換える文字）を渡す
 /// （スライドショウの命令の行など。D-021）。重なるものは先の方を使う。
+/// その範囲の中と端にある改行には、段落の中の改行の `\` を足さない。
 pub fn display_text(
     content: &str,
     image_width: impl Fn(&str) -> Option<u32>,
@@ -246,6 +247,8 @@ pub fn display_text(
     let mut replaces: Vec<(Range<usize>, String)> = Vec::new();
     let mut breaks = Vec::new();
     collect_soft_breaks(&root, content, &mut breaks);
+    // 置き換える範囲の中と端の改行には `\` を足さない（段落の最後の `\` は文字として表示されるため）
+    breaks.retain(|p| !replace.iter().any(|(r, _)| r.start <= *p && *p <= r.end));
     replaces.extend(breaks.into_iter().map(|p| (p..p, "\\".to_string())));
     collect_sized_images(&root, None, &image_width, &mut replaces);
     replaces.extend(replace.iter().cloned());

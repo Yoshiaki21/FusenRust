@@ -101,6 +101,15 @@ CREATE TABLE purged_notes (
   max_seq    INTEGER NOT NULL DEFAULT 0
 );
 "#,
+    // v4: スライドショウの続きの位置（docs/decisions.md D-021。端末ごとで同期しない）
+    r#"
+CREATE TABLE slideshow_positions (
+  note_id    TEXT NOT NULL,
+  directive  TEXT NOT NULL,
+  last_name  TEXT NOT NULL,
+  PRIMARY KEY (note_id, directive)
+);
+"#,
 ];
 
 /// 接続の初期設定とマイグレーションを行う。

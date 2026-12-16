@@ -386,6 +386,14 @@ pub fn activate_note(cx: &mut App, note_id: Uuid) {
     imp::activate_note_window(profile(cx).as_deref(), &caption);
 }
 
+/// 付箋のスライドショウを一時停止 ⇔ 再開する（スライドショウの画像をクリックしたとき。D-021）
+pub fn toggle_slideshow_pause(cx: &mut App, note_id: Uuid, index: usize) {
+    if let Some(open) = cx.global::<FusenApp>().notes.get(&note_id) {
+        let view = open.view.clone();
+        view.update(cx, |v, cx| v.toggle_slideshow_pause(index, cx));
+    }
+}
+
 /// 付箋の層（壁 / 最前面）を KWin に反映する
 pub fn apply_layer(cx: &App, note_id: Uuid, on_top: bool) {
     let caption = platform::note_caption(profile(cx).as_deref(), note_id);

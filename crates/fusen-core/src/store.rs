@@ -673,6 +673,31 @@ impl Store {
         Ok(())
     }
 
+    /// スライドショウで最後に表示したファイルの名前（続きから表示するため。端末ごとで同期しない。D-021）。
+    ///
+    /// `directive` は本文に書いた命令の文字（同じ付箋に複数のスライドショウがあっても区別できる）。
+    pub fn slideshow_position(&self, note_id: Uuid, directive: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT last_name FROM slideshow_positions WHERE note_id = ?1 AND directive = ?2",
+                params![note_id.to_string(), directive],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// スライドショウで最後に表示したファイルの名前を覚える（D-021）
+    pub fn set_slideshow_position(&self, note_id: Uuid, directive: &str, name: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO slideshow_positions (note_id, directive, last_name) VALUES (?1, ?2, ?3)
+             ON CONFLICT(note_id, directive) DO UPDATE SET last_name = excluded.last_name",
+            params![note_id.to_string(), directive, name],
+        )?;
+        Ok(())
+    }
+
     /// 配置がなければ、画面の左上付近に既定サイズで作る（他の端末で作られた付箋など）。
     /// 重ならないよう、既にある配置の数に応じて少しずつずらす。
     pub fn ensure_placement(&self, note_id: Uuid, width: f64, height: f64) -> Result<Placement> {
@@ -1182,7 +1207,14 @@ fn delete_note_rows(tx: &Transaction<'_>, note_id: Uuid) -> Result<Vec<String>> 
             shas.push(sha);
         }
     }
-    for table in ["revisions", "outbox", "drafts", "placements", "notes"] {
+    for table in [
+        "revisions",
+        "outbox",
+        "drafts",
+        "placements",
+        "slideshow_positions",
+        "notes",
+    ] {
         tx.execute(&format!("DELETE FROM {table} WHERE note_id = ?1"), [&id])?;
     }
     let mut unused = Vec::new();

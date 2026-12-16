@@ -10,9 +10,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusen_core::markdown::{self, SCHEME};
+use fusen_core::slideshow::SlideSource;
 use fusen_core::{AttachmentMeta, NoteSnapshot, Placement};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -28,12 +29,15 @@ use gpui_kit::*;
 use uuid::Uuid;
 
 use crate::settings::{DEFAULT_NOTE_HEIGHT, DEFAULT_NOTE_WIDTH};
+use crate::slideshow::{self, Show, SlideView};
 use crate::{app, images, palette};
 
 gpui_kit::actions!(fusen_note, [PasteAttachment]);
 
 /// 編集中の下書きを保存する間隔
 const DRAFT_INTERVAL: Duration = Duration::from_secs(3);
+/// スライドショウの切り替えを確かめる間隔
+const SLIDESHOW_TICK: Duration = Duration::from_secs(1);
 
 /// 本文の画像を付箋に収めるとき、これより低くは縮めない（論理ピクセル。D-020）
 const MIN_IMAGE_HEIGHT: f32 = 48.0;
@@ -54,10 +58,16 @@ pub struct NoteWindow {
     snapshot: Option<NoteSnapshot>,
     /// 整形表示に渡す本文（改行をそのまま見せ、画像の幅を指定したもの。D-019, D-020）
     display: Option<markdown::DisplayText>,
-    /// 付箋に収めるために画像に指定している幅（添付 → 論理ピクセル）。空なら縮めていない（D-020）
-    image_widths: HashMap<Uuid, u32>,
+    /// 付箋に収めるために画像に指定している幅（画像の URL → 論理ピクセル）。空なら縮めていない（D-020）
+    image_widths: HashMap<String, u32>,
     /// 整形表示のスクロール（表示の高さを測るのに使う）
     body_scroll: ScrollHandle,
+    /// 前回の描画で測った本文の大きさ
+    last_measure: Option<FitMeasure>,
+    /// ウィンドウの拡大率（スライドショウの画像をデコードする大きさに使う）
+    scale_factor: f32,
+    /// 本文に書いたスライドショウ（現れた順。D-021）
+    slideshows: Vec<Show>,
     attachments: Vec<AttachmentMeta>,
     always_on_top: bool,
     editing: Option<EditSession>,
@@ -122,12 +132,29 @@ impl NoteWindow {
         })
         .detach();
 
+        // スライドショウの切り替え（ウィンドウを閉じると止まる）
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SLIDESHOW_TICK).await;
+                if this
+                    .update(cx, |this, cx| this.tick_slideshows(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let mut this = Self {
             note_id,
             snapshot: None,
             display: None,
             image_widths: HashMap::new(),
             body_scroll: ScrollHandle::new(),
+            last_measure: None,
+            scale_factor: window.scale_factor(),
+            slideshows: Vec::new(),
             attachments: Vec::new(),
             always_on_top: false,
             editing: None,
@@ -159,6 +186,7 @@ impl NoteWindow {
             Ok(n) => {
                 self.attachments = store.attachments_of(&n).unwrap_or_default();
                 self.snapshot = Some(n);
+                self.sync_slideshows(cx);
                 self.rebuild_display();
             }
             Err(e) => tracing::error!("付箋を読めません: {e}"),
@@ -172,18 +200,27 @@ impl NoteWindow {
     fn rebuild_display(&mut self) {
         let Some(n) = &self.snapshot else { return };
         let widths = &self.image_widths;
+        let lines: Vec<_> = self.slideshows.iter().map(|s| s.line.clone()).collect();
+        let replace = slideshow::display_replacements(&n.content, &lines);
         self.display = Some(markdown::display_text(
             &n.content,
-            |url| {
-                let id = Uuid::parse_str(url.strip_prefix(SCHEME)?).ok()?;
-                widths.get(&id).copied()
-            },
-            &[],
+            |url| widths.get(url).copied(),
+            &replace,
         ));
     }
 
     /// 前回の描画で測った高さから画像の幅を決め直す。変わったら描き直す（D-020）
     fn refit_images(&mut self, measure: FitMeasure, images: &[FitImage], cx: &mut Context<Self>) {
+        let width_changed = self
+            .last_measure
+            .is_none_or(|m| (m.content_width - measure.content_width).abs() > 0.5);
+        self.last_measure = Some(measure);
+        if width_changed {
+            // 付箋が広がったら、スライドショウの画像を大きくデコードし直す
+            for i in 0..self.slideshows.len() {
+                self.ensure_slide(i, cx);
+            }
+        }
         let next = fit_image_widths(images, &self.image_widths, measure);
         if !widths_differ(&next, &self.image_widths) {
             return;
@@ -192,6 +229,212 @@ impl NoteWindow {
         self.image_widths = next;
         self.rebuild_display();
         cx.notify();
+    }
+
+    // ------------------------------------------------------------------
+    // スライドショウ（D-021）
+    // ------------------------------------------------------------------
+
+    /// 本文の命令からスライドショウを作り直す。同じ命令のものは状態（位置・一時停止・画像）を引き継ぐ
+    fn sync_slideshows(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = &self.snapshot else { return };
+        let store = self.store(cx);
+        let lines = fusen_core::slideshow::parse_slideshows(&n.content);
+        let mut old = std::mem::take(&mut self.slideshows);
+        let mut shows = Vec::with_capacity(lines.len());
+        for line in lines {
+            let (items, missing) = match line.parsed.as_ref().map(|c| &c.source) {
+                Ok(SlideSource::Attachments { patterns }) => {
+                    slideshow::attachment_items(&store, &self.attachments, patterns)
+                }
+                _ => (Vec::new(), 0),
+            };
+            if let Some(pos) = old.iter().position(|s| s.line.text == line.text) {
+                let mut show = old.remove(pos);
+                show.line = line;
+                show.missing = missing;
+                show.set_items(items);
+                shows.push(show);
+            } else {
+                let saved = store
+                    .slideshow_position(self.note_id, &line.text)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("スライドショウの続きの位置を読めません: {e}");
+                        None
+                    });
+                shows.push(Show::new(line, items, missing, saved.as_deref()));
+            }
+        }
+        self.slideshows = shows;
+        for i in 0..self.slideshows.len() {
+            self.ensure_slide(i, cx);
+        }
+    }
+
+    /// 1 秒ごと: 時間が来たスライドショウを次へ進める
+    fn tick_slideshows(&mut self, cx: &mut Context<Self>) {
+        if self.slideshows.is_empty() || self.editing.is_some() {
+            return;
+        }
+        // 実体がまだなかった添付が届いたら、一覧を作り直す
+        if self.slideshows.iter().any(|s| s.missing > 0) {
+            self.sync_slideshows(cx);
+            cx.notify();
+        }
+        let now = Instant::now();
+        for i in 0..self.slideshows.len() {
+            if self.slideshows[i].is_due(now) {
+                self.slideshows[i].advance();
+                self.ensure_slide(i, cx);
+            }
+        }
+    }
+
+    /// スライドショウの画像をクリックした: 一時停止 ⇔ 再開
+    pub fn toggle_slideshow_pause(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(show) = self.slideshows.get_mut(index) {
+            show.toggle_pause();
+            cx.notify();
+        }
+    }
+
+    /// スライドショウの画像をデコードする大きさ（物理ピクセル）。
+    /// 付箋の大きさを少し変えるたびに読み直さないよう、幅は 256 の倍数に切り上げる
+    fn slide_decode_size(&self, aspect: (u32, u32)) -> (u32, u32) {
+        let logical = self.last_measure.map_or(400.0, |m| m.content_width);
+        let w = ((logical * self.scale_factor / 256.0).ceil().max(1.0) as u32 * 256).min(4096);
+        (w, (w * aspect.1 / aspect.0.max(1)).max(1))
+    }
+
+    /// 今表示すべき画像がまだなければ（または小さすぎれば）、バックグラウンドでデコードする。
+    /// デコードが終わるまでは前の画像を表示しておく
+    fn ensure_slide(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(aspect) = self
+            .slideshows
+            .get(index)
+            .and_then(|s| s.config())
+            .map(|c| c.aspect)
+        else {
+            return;
+        };
+        let size = self.slide_decode_size(aspect);
+        let show = &mut self.slideshows[index];
+        let Some(item) = show.current().cloned() else {
+            return;
+        };
+        let shown = show
+            .frame
+            .as_ref()
+            .is_some_and(|(id, _)| *id == item.attachment_id);
+        if (shown && show.frame_width >= size.0)
+            || show.loading == Some((item.attachment_id, size.0))
+        {
+            return;
+        }
+        show.generation += 1;
+        show.loading = Some((item.attachment_id, size.0));
+        let generation = show.generation;
+        let is_jxl = item.mime == "image/jxl";
+        let path = item.path.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { images::decode_fitted(&path, is_jxl, Some(size)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slide_loaded(index, generation, item, size.0, result, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn slide_loaded(
+        &mut self,
+        index: usize,
+        generation: u64,
+        item: slideshow::Item,
+        width: u32,
+        result: anyhow::Result<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(show) = self.slideshows.get_mut(index) else {
+            return;
+        };
+        if show.generation != generation {
+            return;
+        }
+        show.loading = None;
+        match result {
+            Ok(image) => {
+                show.frame = Some((item.attachment_id, image));
+                show.frame_width = width;
+                // 続きから表示できるよう、表示した画像の名前を覚える（ランダムのときは覚えない）
+                if show.config().is_some_and(|c| !c.random)
+                    && let Err(e) = app::store(cx).set_slideshow_position(
+                        self.note_id,
+                        &show.line.text,
+                        &item.name,
+                    )
+                {
+                    tracing::warn!("スライドショウの位置を保存できません: {e}");
+                }
+                cx.notify();
+            }
+            Err(e) => tracing::warn!(
+                "スライドショウの画像を表示できません（{}）: {e:#}",
+                item.name
+            ),
+        }
+    }
+
+    /// 独自のブロックに渡す表示の内容と、付箋に収める計算に使う枠
+    fn slide_views(&self) -> (HashMap<usize, SlideView>, Vec<FitImage>) {
+        let mut views = HashMap::new();
+        let mut fits = Vec::new();
+        for (i, show) in self.slideshows.iter().enumerate() {
+            let key = format!("{}{i}", slideshow::SCHEME);
+            let width = self.image_widths.get(&key).map(|w| *w as f32);
+            let view = match &show.line.parsed {
+                Err(e) => SlideView::Error {
+                    text: show.line.text.clone(),
+                    message: e.to_string(),
+                },
+                Ok(config) => {
+                    // 枠の幅は本文の幅いっぱい（縮めるときは他の画像と同じ割合。D-020）
+                    let (aw, ah) = config.aspect;
+                    fits.push(FitImage {
+                        key: key.clone(),
+                        width: 100_000.0,
+                        height: 100_000.0 * ah as f32 / aw as f32,
+                    });
+                    let place = slideshow::describe_source(&config.source);
+                    match &config.source {
+                        SlideSource::Attachments { .. } if !show.is_empty() => SlideView::Frame {
+                            image: show.frame.as_ref().map(|(_, img)| img.clone()),
+                            aspect: config.aspect,
+                            width,
+                            paused: show.paused,
+                        },
+                        SlideSource::Attachments { .. } => SlideView::Message {
+                            aspect: config.aspect,
+                            width,
+                            text: if show.missing > 0 {
+                                format!("画像を受信しています（{place}）")
+                            } else {
+                                format!("画像がありません（{place}）")
+                            },
+                        },
+                        _ => SlideView::Message {
+                            aspect: config.aspect,
+                            width,
+                            text: format!("この場所はまだ表示できません（{place}）"),
+                        },
+                    }
+                }
+            };
+            views.insert(i, view);
+        }
+        (views, fits)
     }
 
     /// 保存内容を読み直す（他の操作で変わったとき）
@@ -471,6 +714,8 @@ impl NoteWindow {
     /// 取り込んだ添付を付箋に付ける。
     /// - 編集中: カーソル位置に参照を挿入し、編集終了時の版にまとめる
     /// - 整形表示中: 本文の末尾に参照を追加して `attach` 版を作る（付箋の一番下に表示される）
+    /// - 一度に 2 つ以上添付したときは、本文に参照を足さない（チップにだけ出る。
+    ///   スライドショウ用にまとめて添付したとき本文に画像が並ばないように。D-021）
     fn on_imported(
         &mut self,
         results: Vec<Result<AttachmentMeta, String>>,
@@ -478,6 +723,7 @@ impl NoteWindow {
         cx: &mut Context<Self>,
     ) {
         let store = app::store(cx);
+        let add_reference = results.iter().filter(|r| r.is_ok()).count() <= 1;
         for r in results {
             let meta = match r {
                 Ok(m) => m,
@@ -489,16 +735,19 @@ impl NoteWindow {
             let reference = markdown::reference_for(&meta);
             if let Some(session) = &mut self.editing {
                 session.attachments.push(meta.attachment_id);
-                self.editor.update(cx, |state, cx| {
-                    state.insert(format!("{reference}\n"), window, cx);
-                });
+                if add_reference {
+                    self.editor.update(cx, |state, cx| {
+                        state.insert(format!("{reference}\n"), window, cx);
+                    });
+                }
             } else {
                 let Ok(n) = store.note(self.note_id) else {
                     continue;
                 };
-                let content = markdown::append_reference(&n.content, &reference);
+                let content =
+                    add_reference.then(|| markdown::append_reference(&n.content, &reference));
                 if let Err(e) =
-                    store.add_attachment(self.note_id, meta.attachment_id, Some(&content))
+                    store.add_attachment(self.note_id, meta.attachment_id, content.as_deref())
                 {
                     self.notify_error(format!("添付できません: {e}"), window, cx);
                 }
@@ -834,18 +1083,23 @@ impl NoteWindow {
         }
 
         // 付箋に収める計算に使う画像（本文に出てくる順。読み込みが終わったものだけ）
-        let fit_images: Vec<FitImage> = markdown::extract_attachment_refs(&n.content)
+        let mut fit_images: Vec<FitImage> = markdown::extract_attachment_refs(&n.content)
             .into_iter()
             .filter_map(|id| {
                 let size = images.get(&id.to_string())?.size(0);
                 let (w, h) = (size.width.0 as f32, size.height.0 as f32);
                 (w > 0.0 && h > 0.0).then_some(FitImage {
-                    id,
+                    key: format!("{SCHEME}{id}"),
                     width: w,
                     height: h,
                 })
             })
             .collect();
+        // スライドショウの枠（D-021）
+        let (slide_views, slide_fits) = self.slide_views();
+        fit_images.extend(slide_fits);
+        let slide_views = Arc::new(slide_views);
+        let note_id = self.note_id;
         let fit_view = cx.entity().downgrade();
         let scroll = self.body_scroll.clone();
 
@@ -890,6 +1144,10 @@ impl NoteWindow {
             .child(
                 TextView::markdown(ElementId::Name(format!("md-{}", self.note_id).into()), text)
                     .selectable(false)
+                    .markdown_block_parser(slideshow::parse_block)
+                    .markdown_block_renderer(slideshow::BLOCK_NAME, move |node, _, _| {
+                        slideshow::render_block(node, &slide_views, note_id)
+                    })
                     .text_color(rgb(palette::TEXT))
                     .image_source(move |uri| {
                         let key = uri.as_ref().strip_prefix(SCHEME).unwrap_or_default();
@@ -1091,9 +1349,10 @@ struct FitMeasure {
 }
 
 /// 本文に表示している画像と、その元の大きさ（論理ピクセル）
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct FitImage {
-    id: Uuid,
+    /// 画像の URL（`attachment://..` / `fusen-slideshow:..`）
+    key: String,
     width: f32,
     height: f32,
 }
@@ -1105,9 +1364,9 @@ struct FitImage {
 /// - 画像の高さが `MIN_IMAGE_HEIGHT` より低くなるほどは縮めない（そのときはスクロールになる）
 fn fit_image_widths(
     images: &[FitImage],
-    applied: &HashMap<Uuid, u32>,
+    applied: &HashMap<String, u32>,
     m: FitMeasure,
-) -> HashMap<Uuid, u32> {
+) -> HashMap<String, u32> {
     if images.is_empty() {
         return HashMap::new();
     }
@@ -1122,7 +1381,7 @@ fn fit_image_widths(
         .iter()
         .map(|i| {
             let w = applied
-                .get(&i.id)
+                .get(&i.key)
                 .map_or(natural(i), |w| (*w as f32).min(m.content_width));
             height_at(i, w)
         })
@@ -1140,12 +1399,12 @@ fn fit_image_widths(
     }
     images
         .iter()
-        .map(|i| (i.id, ((natural(i) * scale).floor() as u32).max(1)))
+        .map(|i| (i.key.clone(), ((natural(i) * scale).floor() as u32).max(1)))
         .collect()
 }
 
 /// 画像の幅が変わったか。測った値の誤差で描き直しを繰り返さないよう、1px 以内の違いは同じとみなす
-fn widths_differ(a: &HashMap<Uuid, u32>, b: &HashMap<Uuid, u32>) -> bool {
+fn widths_differ(a: &HashMap<String, u32>, b: &HashMap<String, u32>) -> bool {
     a.len() != b.len()
         || a.iter()
             .any(|(id, w)| b.get(id).is_none_or(|v| v.abs_diff(*w) > 1))
@@ -1176,7 +1435,7 @@ mod tests {
 
     fn image(w: f32, h: f32) -> FitImage {
         FitImage {
-            id: Uuid::now_v7(),
+            key: format!("attachment://{}", Uuid::now_v7()),
             width: w,
             height: h,
         }
@@ -1193,8 +1452,8 @@ mod tests {
         };
         let w = fit_image_widths(&imgs, &HashMap::new(), m);
         // 画像に使えるのは 175。350 → 175 なので半分
-        assert_eq!(w[&imgs[0].id], 100);
-        assert_eq!(w[&imgs[1].id], 100);
+        assert_eq!(w[&imgs[0].key], 100);
+        assert_eq!(w[&imgs[1].key], 100);
         // 縮めた後に測り直しても変わらない
         let again = FitMeasure {
             content_height: 50.0 + 75.0 + 100.0,
@@ -1219,7 +1478,7 @@ mod tests {
         };
         let w = fit_image_widths(&imgs, &HashMap::new(), m);
         // 高さ 48 まで（幅 96）
-        assert_eq!(w[&imgs[0].id], 96);
+        assert_eq!(w[&imgs[0].key], 96);
         // 収まっていれば何もしない
         let fits = FitMeasure {
             content_height: 250.0,

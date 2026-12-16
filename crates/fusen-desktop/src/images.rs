@@ -1,4 +1,4 @@
-//! 本文中に表示する画像（PNG / JPEG / JXL）のデコードとキャッシュ。
+//! 本文中に表示する画像（PNG / JPEG / JXL）のデコードとキャッシュ。スライドショウの画像のデコードも行う。
 //!
 //! デコードはバックグラウンドで行い、終わったら全ウィンドウを描き直す。
 //! gpui の `RenderImage` は BGRA の並びを要求するので、RGBA の R と B を入れ替える。
@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use gpui_kit::{App, Global, RenderImage};
+use image::ImageDecoder as _;
 use uuid::Uuid;
 
 enum ImageState {
@@ -67,23 +68,43 @@ pub fn get_or_load(
 
 /// 画像ファイルを `RenderImage` に変換する
 pub fn decode(path: &Path, is_jxl: bool) -> anyhow::Result<Arc<RenderImage>> {
-    let rgba = if is_jxl {
+    decode_fitted(path, is_jxl, None)
+}
+
+/// 画像ファイルを `RenderImage` に変換する。`max` を渡すと、縦横比を保ってその大きさ
+/// （物理ピクセル）に収まるよう縮める（スライドショウで大きな写真をそのまま持たないため）。
+///
+/// EXIF の向きの情報があれば、その向きに直す（スマホの写真が横倒しにならないように）。
+pub fn decode_fitted(
+    path: &Path,
+    is_jxl: bool,
+    max: Option<(u32, u32)>,
+) -> anyhow::Result<Arc<RenderImage>> {
+    let mut img = if is_jxl {
         // JXL は image クレートが対応していないので jxl-oxide の image 連携でデコードする
         let file = std::fs::File::open(path).with_context(|| format!("開けません: {path:?}"))?;
         let decoder = jxl_oxide::integration::JxlDecoder::new(std::io::BufReader::new(file))
             .context("JXL のデコーダーを作れません")?;
-        image::DynamicImage::from_decoder(decoder)
-            .context("JXL のデコードに失敗")?
-            .to_rgba8()
+        image::DynamicImage::from_decoder(decoder).context("JXL のデコードに失敗")?
     } else {
-        image::ImageReader::open(path)
+        let mut decoder = image::ImageReader::open(path)
             .with_context(|| format!("開けません: {path:?}"))?
             .with_guessed_format()?
-            .decode()
-            .context("画像のデコードに失敗")?
-            .to_rgba8()
+            .into_decoder()
+            .context("画像の形式が分かりません")?;
+        let orientation = decoder
+            .orientation()
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut img = image::DynamicImage::from_decoder(decoder).context("画像のデコードに失敗")?;
+        img.apply_orientation(orientation);
+        img
     };
-    let mut bgra = rgba;
+    if let Some((w, h)) = max
+        && (img.width() > w || img.height() > h)
+    {
+        img = img.resize(w, h, image::imageops::FilterType::Triangle);
+    }
+    let mut bgra = img.to_rgba8();
     for px in bgra.pixels_mut() {
         px.0.swap(0, 2);
     }
@@ -106,6 +127,23 @@ mod tests {
         // BGRA なので先頭のバイトは青（0）、3 番目が赤（255）
         let bytes = img.as_bytes(0).unwrap();
         assert_eq!(&bytes[..4], &[0, 0, 255, 255]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn decode_fitted_keeps_aspect_ratio() {
+        let dir = std::env::temp_dir().join(format!("fusen-img-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("wide.png");
+        image::RgbaImage::from_pixel(400, 100, image::Rgba([0, 0, 0, 255]))
+            .save(&p)
+            .unwrap();
+        let img = decode_fitted(&p, false, Some((200, 200))).unwrap();
+        let size = img.size(0);
+        assert_eq!((size.width.0, size.height.0), (200, 50));
+        // 小さい画像は大きくしない
+        let img = decode_fitted(&p, false, Some((1000, 1000))).unwrap();
+        assert_eq!(img.size(0).width.0, 400);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

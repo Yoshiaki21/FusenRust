@@ -18,7 +18,8 @@ serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 jxl-oxide = { version = "0.12.6", features = ["image"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+# webp / gif はスライドショウで使う（gif は 1 枚目だけ表示する。D-021）
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 async-channel = "2.5.0"
 dirs = "6"
 # 同期（HTTP / WebSocket）。gpui の実行器とは別に、同期専用のスレッドで tokio を動かす
