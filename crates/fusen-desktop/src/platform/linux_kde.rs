@@ -101,6 +101,9 @@ pub fn start(
     if let Err(e) = install_icons() {
         tracing::warn!("アイコンを入れられません: {e:#}");
     }
+    if let Err(e) = install_manager_entry(profile) {
+        tracing::warn!("管理画面の .desktop を書けません: {e:#}");
+    }
     let tray = match (FusenTray {
         tx: tx.clone(),
         profile: profile.map(str::to_string),
@@ -643,6 +646,40 @@ fn install_icons() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 管理画面のウィンドウの app_id（`app.rs` の `open_manager` と同じ値にする）
+const MANAGER_APP_ID: &str = "fusen-rust-manager";
+
+/// 管理画面のウィンドウにアイコンを出すための .desktop を `~/.local/share/applications/` に書く。
+///
+/// gpui は Wayland のウィンドウにアイコンを渡さないので、KWin は app_id と同じ名前の
+/// .desktop の `Icon=` でアイコンを決める。アプリのメニューには出さない（`NoDisplay=true`）。
+/// プロファイル付きの試験の起動では、ないときだけ書く（本来の実行ファイルの場所を上書きしないため）
+fn install_manager_entry(profile: Option<&str>) -> anyhow::Result<()> {
+    let file = dirs::data_dir()
+        .context("データディレクトリが分かりません")?
+        .join("applications")
+        .join(format!("{MANAGER_APP_ID}.desktop"));
+    if profile.is_some() && file.exists() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("実行ファイルの場所が分かりません")?;
+    let content = manager_entry(&exe.display().to_string());
+    if std::fs::read_to_string(&file).is_ok_and(|old| old == content) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&file, content)?;
+    Ok(())
+}
+
+fn manager_entry(exe: &str) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=FusenRust\nComment=デスクトップの付箋（管理画面）\nExec=\"{exe}\" --manager\nIcon={ICON_NAME}\nTerminal=false\nNoDisplay=true\nStartupWMClass={MANAGER_APP_ID}\n"
+    )
+}
+
 /// トレイに渡すアイコン（ARGB32・ネットワークバイトオーダー）。トレイで使う小さいものだけ
 fn tray_pixmaps() -> Vec<ksni::Icon> {
     ICONS
@@ -715,6 +752,14 @@ mod tests {
         for icon in icons {
             assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
         }
+    }
+
+    #[test]
+    fn manager_entry_points_to_icon() {
+        let s = manager_entry("/home/u/.local/bin/fusen-desktop");
+        assert!(s.contains("Exec=\"/home/u/.local/bin/fusen-desktop\" --manager\n"));
+        assert!(s.contains("Icon=fusen-rust\n"));
+        assert!(s.contains("NoDisplay=true\n"));
     }
 
     #[test]

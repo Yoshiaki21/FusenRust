@@ -481,6 +481,7 @@ pub fn open_manager(cx: &mut App, tab: Option<ManagerTab>, note_id: Option<Uuid>
         }),
         window_bounds: Some(WindowBounds::centered(size(px(900.), px(640.)), cx)),
         window_min_size: Some(size(px(560.), px(400.))),
+        // KDE ではこの名前の .desktop でアイコンが決まる（linux_kde.rs の MANAGER_APP_ID と同じにする）
         app_id: Some("fusen-rust-manager".to_string()),
         ..Default::default()
     };

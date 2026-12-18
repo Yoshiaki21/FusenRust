@@ -57,6 +57,9 @@
   - Linux: ELF にはアイコンを埋め込む仕組みがないので、`icon/hicolor/` の PNG を `include_bytes!` で実行ファイルに含める。
     トレイ（ksni）には画素で渡し、起動時に `~/.local/share/icons/hicolor/` へ `fusen-rust.png` として書き出して
     自動起動の .desktop は `Icon=fusen-rust` で指す
+  - Linux の管理画面のウィンドウ: gpui は Wayland のウィンドウにアイコンを渡せないので、KWin が app_id
+    （`fusen-rust-manager`）と同じ名前の .desktop から決める。起動時に `~/.local/share/applications/fusen-rust-manager.desktop`
+    を `NoDisplay=true`（メニューに出さない）で書き出す。`--profile` 付きの起動ではないときだけ書く
 
 ## D-006 Phase 2（CachyOS 版デスクトップ）の実装上の判断（2026-11-23）
 
