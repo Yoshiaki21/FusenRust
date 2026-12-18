@@ -51,6 +51,12 @@
 - 付箋の既定サイズ: **280×320**（論理ピクセル、影を除いた見える大きさ）
 - パレット（淡いパステル）: 黄 `#FFF3A8` / ピンク `#FFD1DC` / 青 `#CDE7FF` / 緑 `#D4F5C9` / 紫 `#E5D4FF` / 灰 `#E6E6E6`。文字色 `#2B2B2B`
 - トレイアイコン: 当面は KDE テーマの `knotes` アイコン（デザインは後で差し替え）
+- **（2026-12-18 更新）アイコンをユーザーの作ったものに差し替えた**。元ファイルはリポジトリの `icon/`
+  - Windows: `icon/icon.ico` を build.rs（winresource）で exe のリソース ID 1 に埋め込む。
+    エクスプローラー・gpui のウィンドウ（ID 1 を読む）・トレイ（`Icon::from_resource(1)`）が共通で使う
+  - Linux: ELF にはアイコンを埋め込む仕組みがないので、`icon/hicolor/` の PNG を `include_bytes!` で実行ファイルに含める。
+    トレイ（ksni）には画素で渡し、起動時に `~/.local/share/icons/hicolor/` へ `fusen-rust.png` として書き出して
+    自動起動の .desktop は `Icon=fusen-rust` で指す
 
 ## D-006 Phase 2（CachyOS 版デスクトップ）の実装上の判断（2026-11-23）
 

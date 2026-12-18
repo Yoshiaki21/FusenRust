@@ -98,10 +98,14 @@ pub fn start(
         }
     }
 
+    if let Err(e) = install_icons() {
+        tracing::warn!("アイコンを入れられません: {e:#}");
+    }
     let tray = match (FusenTray {
         tx: tx.clone(),
         profile: profile.map(str::to_string),
         status: String::new(),
+        icon: tray_pixmaps(),
     })
     .spawn()
     {
@@ -212,6 +216,8 @@ pub struct FusenTray {
     profile: Option<String>,
     /// 同期の状態（ツールチップに出す）
     status: String,
+    /// トレイのアイコン（実行ファイルに含めた PNG から作る。インストールしたテーマに頼らない）
+    icon: Vec<ksni::Icon>,
 }
 
 impl FusenTray {
@@ -240,9 +246,8 @@ impl ksni::Tray for FusenTray {
             ..Default::default()
         }
     }
-    fn icon_name(&self) -> String {
-        // 仮のアイコン（KDE テーマのアイコン）。デザインは未決事項（docs/decisions.md D-005）
-        "knotes".into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon.clone()
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         self.send(Command::OpenManager);
@@ -578,6 +583,93 @@ fn autostart_file(profile: Option<&str>) -> anyhow::Result<PathBuf> {
         .join(name))
 }
 
+// ----------------------------------------------------------------------
+// アイコン（D-005）
+// ----------------------------------------------------------------------
+//
+// ELF の実行ファイルにはアイコンの仕組みがないので、PNG を実行ファイルに含めておき、
+// トレイには画素で渡し、.desktop の `Icon=` 用には起動時に hicolor テーマへ書き出す。
+
+/// hicolor テーマでのアイコンの名前
+const ICON_NAME: &str = "fusen-rust";
+
+/// KDE 用のアイコン（リポジトリの icon/hicolor/）。大きさ（px）と PNG
+const ICONS: &[(u32, &[u8])] = &[
+    (
+        16,
+        include_bytes!("../../../../icon/hicolor/16x16/apps/fusen-rust.png"),
+    ),
+    (
+        24,
+        include_bytes!("../../../../icon/hicolor/24x24/apps/fusen-rust.png"),
+    ),
+    (
+        32,
+        include_bytes!("../../../../icon/hicolor/32x32/apps/fusen-rust.png"),
+    ),
+    (
+        48,
+        include_bytes!("../../../../icon/hicolor/48x48/apps/fusen-rust.png"),
+    ),
+    (
+        64,
+        include_bytes!("../../../../icon/hicolor/64x64/apps/fusen-rust.png"),
+    ),
+    (
+        128,
+        include_bytes!("../../../../icon/hicolor/128x128/apps/fusen-rust.png"),
+    ),
+    (
+        512,
+        include_bytes!("../../../../icon/hicolor/512x512/apps/fusen-rust.png"),
+    ),
+];
+
+/// アイコンを `~/.local/share/icons/hicolor/<大きさ>/apps/` に書き出す（中身が同じなら書かない）
+fn install_icons() -> anyhow::Result<()> {
+    let base = dirs::data_dir()
+        .context("データディレクトリが分かりません")?
+        .join("icons")
+        .join("hicolor");
+    for (size, png) in ICONS {
+        let dir = base.join(format!("{size}x{size}")).join("apps");
+        let file = dir.join(format!("{ICON_NAME}.png"));
+        if std::fs::read(&file).is_ok_and(|old| old == *png) {
+            continue;
+        }
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&file, png)?;
+    }
+    Ok(())
+}
+
+/// トレイに渡すアイコン（ARGB32・ネットワークバイトオーダー）。トレイで使う小さいものだけ
+fn tray_pixmaps() -> Vec<ksni::Icon> {
+    ICONS
+        .iter()
+        .filter(|(size, _)| *size <= 64)
+        .filter_map(|(_, png)| {
+            let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                .inspect_err(|e| tracing::warn!("トレイのアイコンを読めません: {e}"))
+                .ok()?
+                .to_rgba8();
+            let (width, height) = img.dimensions();
+            let data = img
+                .pixels()
+                .flat_map(|p| {
+                    let [r, g, b, a] = p.0;
+                    [a, r, g, b]
+                })
+                .collect();
+            Some(ksni::Icon {
+                width: width as i32,
+                height: height as i32,
+                data,
+            })
+        })
+        .collect()
+}
+
 /// ログイン時の自動起動を切り替える（`~/.config/autostart/` の .desktop ファイル）
 pub fn set_autostart(profile: Option<&str>, enabled: bool) -> anyhow::Result<()> {
     let file = autostart_file(profile)?;
@@ -587,13 +679,14 @@ pub fn set_autostart(profile: Option<&str>, enabled: bool) -> anyhow::Result<()>
         }
         return Ok(());
     }
+    install_icons()?;
     let exe = std::env::current_exe().context("実行ファイルの場所が分かりません")?;
     let mut exec = format!("\"{}\"", exe.display());
     if let Some(p) = profile {
         exec.push_str(&format!(" --profile {p}"));
     }
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName=FusenRust\nComment=デスクトップの付箋\nExec={exec}\nIcon=knotes\nTerminal=false\nX-KDE-autostart-after=panel\n"
+        "[Desktop Entry]\nType=Application\nName=FusenRust\nComment=デスクトップの付箋\nExec={exec}\nIcon={ICON_NAME}\nTerminal=false\nX-KDE-autostart-after=panel\n"
     );
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -613,6 +706,15 @@ mod tests {
             bus_name(Some("test-2")),
             "io.github.yoshiaki21.FusenRust.p_test_2"
         );
+    }
+
+    #[test]
+    fn tray_icons_decode() {
+        let icons = tray_pixmaps();
+        assert_eq!(icons.len(), 5);
+        for icon in icons {
+            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+        }
     }
 
     #[test]

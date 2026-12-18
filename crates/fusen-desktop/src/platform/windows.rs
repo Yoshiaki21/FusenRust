@@ -425,28 +425,13 @@ fn create_tray(_profile: Option<&str>) -> anyhow::Result<tray_icon::TrayIcon> {
     Ok(tray)
 }
 
-/// トレイのアイコン（仮。黄色い付箋の形を描く。デザインは未決事項 D-005）
+/// トレイのアイコン（build.rs が実行ファイルに埋め込んだリソース ID 1。D-005）
 fn tray_icon_image() -> anyhow::Result<tray_icon::Icon> {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let inside = (3..29).contains(&x) && (3..29).contains(&y);
-            // 右下の角を折った形
-            let fold = x + y >= 48;
-            let px: [u8; 4] = if !inside || x + y > 50 {
-                [0, 0, 0, 0]
-            } else if fold {
-                [0xd9, 0xb8, 0x3a, 0xff]
-            } else if y < 8 {
-                [0xf2, 0xc9, 0x4c, 0xff]
-            } else {
-                [0xff, 0xe0, 0x7a, 0xff]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    Ok(tray_icon::Icon::from_rgba(rgba, N, N)?)
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON, SM_CYSMICON};
+    // トレイは小さいアイコンの大きさ（DPI に応じて 16〜32 など）。ico の中から近いものが選ばれる
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
+    let size = (w > 0 && h > 0).then_some((w as u32, h as u32));
+    Ok(tray_icon::Icon::from_resource(1, size)?)
 }
 
 // ----------------------------------------------------------------------
