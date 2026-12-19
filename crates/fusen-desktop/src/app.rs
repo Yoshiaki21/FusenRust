@@ -17,7 +17,7 @@ use crate::nextcloud::NextcloudService;
 use crate::note_window::NoteWindow;
 use crate::platform::{self, AppEvent, Command, imp};
 use crate::settings::{AppPaths, DEFAULT_NOTE_HEIGHT, DEFAULT_NOTE_WIDTH, Settings};
-use crate::sync::{FetchResult, ServerConfig, SyncEvent, SyncService, SyncState, SyncStatus};
+use fusen_client::{FetchResult, ServerConfig, SyncEvent, SyncService, SyncState, SyncStatus};
 
 /// OS 側の資源（D-Bus の名前・トレイ）をアプリの終了まで保持する
 pub struct PlatformGlobal(pub imp::PlatformHandle);

@@ -1,0 +1,22 @@
+[package]
+name = "fusen-client"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 同期サービス（HTTP の Transport・WebSocket・再接続）。デスクトップと Android（fusen-ffi）で共用する。
+# gpui・OS 固有の UI には依存しない
+[dependencies]
+fusen-core.workspace = true
+fusen-proto.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+async-channel = "2.5.0"
+# 専用スレッドで tokio を動かす（reqwest / WebSocket が tokio を必要とするため。D-010）
+tokio = { version = "1", features = ["rt", "macros", "time", "fs", "sync", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", features = ["json", "stream"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }

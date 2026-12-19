@@ -2052,6 +2052,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
+name = "fusen-client"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "fusen-core",
+ "fusen-proto",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "fusen-core"
 version = "0.1.0"
 dependencies = [
@@ -2079,9 +2096,9 @@ dependencies = [
  "async-channel",
  "chrono",
  "dirs 6.0.0",
+ "fusen-client",
  "fusen-core",
  "fusen-proto",
- "futures-util",
  "gpui-kit",
  "image",
  "jxl-oxide",
@@ -2094,8 +2111,6 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.30.0",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "tray-icon",

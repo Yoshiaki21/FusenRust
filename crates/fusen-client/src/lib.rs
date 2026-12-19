@@ -1,9 +1,9 @@
-//! 同期サービス（`docs/spec.md` 6.4）。
+//! 同期サービス（`docs/spec.md` 6.4）。デスクトップと Android（fusen-ffi）で共用する。
 //!
-//! gpui の実行器とは別に、同期専用のスレッドで tokio を動かす（reqwest / WebSocket が tokio を必要とするため）。
-//! gpui 側とはチャンネルでやり取りする:
-//! - gpui → 同期: [`SyncService`] のメソッド（今すぐ同期、設定の変更、添付の取得、終了）
-//! - 同期 → gpui: [`SyncEvent`]（状態、他の端末からの変更、添付の取得完了）
+//! UI の実行器（gpui など）とは別に、同期専用のスレッドで tokio を動かす（reqwest / WebSocket が tokio を必要とするため）。
+//! UI 側とはチャンネルでやり取りする:
+//! - UI → 同期: [`SyncService`] のメソッド（今すぐ同期、設定の変更、添付の取得、終了）
+//! - 同期 → UI: [`SyncEvent`]（状態、他の端末からの変更、添付の取得完了）
 //!
 //! 流れ:
 //! 1. 接続したら差分を取り込み、outbox の版を送る（`fusen_core::sync::sync_once`）
@@ -69,7 +69,7 @@ impl SyncStatus {
     }
 }
 
-/// 同期から gpui への通知
+/// 同期から UI への通知
 #[derive(Clone, Debug)]
 pub enum SyncEvent {
     Status(SyncStatus),
@@ -93,7 +93,7 @@ enum SyncCommand {
     Shutdown,
 }
 
-/// 同期サービスへの窓口（gpui 側が持つ）
+/// 同期サービスへの窓口（UI 側が持つ）
 pub struct SyncService {
     tx: Sender<SyncCommand>,
 }

@@ -42,12 +42,12 @@
 ### 2. 技術スタック
 （決定した技術要素を都度追記。バージョンも明記）
 
-- 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / server / desktop）
+- 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / client / server / desktop）
 - UI: `gpui-kit`（gpui + gpui-component）を git rev `48e53b1` に固定。gpui は gpui-kit が要求する `gpui-pre =0.3.12`（D-001）。編集時の色分けに `tree-sitter-markdown` を有効化
 - DB: SQLite（rusqlite 0.37、bundled。端末・サーバーとも）
 - core: uuid（v7）、chrono、sha2、mime_guess、thiserror、markdown 1.0.0（表示用の変換。TextView と同じパーサー）。テストは tempfile・futures-lite
 - server: axum 0.8（ws）、tokio、tokio-util、clap、getrandom。テストは reqwest 0.13（json, stream）・tokio-tungstenite
-- desktop の同期: 専用スレッドの tokio、reqwest 0.13（rustls / aws-lc-rs）、tokio-tungstenite 0.30（rustls、OS の証明書）
+- 同期（fusen-client。desktop と Android で共用）: 専用スレッドの tokio、reqwest 0.13（rustls / aws-lc-rs）、tokio-tungstenite 0.30（rustls、OS の証明書）
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
 - desktop の Windows 固有: windows-sys 0.60（Win32 API。付箋ウィンドウ・単一インスタンス・自動起動）、tray-icon 0.26（トレイ。D-002, D-011）
 - その他: jxl-oxide（JXL）、image（PNG/JPEG/WebP/GIF）、quick-xml（Nextcloud の WebDAV の応答）、async-channel、dirs、tracing
@@ -89,8 +89,8 @@
 | 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |
 | スライドショウの状態・順番・表示（TextView の独自のブロック） | `crates/fusen-desktop/src/slideshow.rs`（D-021。命令の読み取りは core の `slideshow.rs`） |
 | スライドショウの Nextcloud（PROPFIND・プレビュー・キャッシュ・接続の確認。専用スレッドの tokio） | `crates/fusen-desktop/src/nextcloud.rs`（キャッシュは `<データ>/slideshow-cache/`。D-021） |
-| 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態） | `crates/fusen-desktop/src/sync/mod.rs` |
-| サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-desktop/src/sync/http.rs` |
+| 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態。デスクトップと Android で共用） | `crates/fusen-client/src/lib.rs`（gpui への橋渡しは desktop の `app.rs`） |
+| サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-client/src/http.rs` |
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |
 | KDE: KWin スクリプト・D-Bus（単一インスタンス・位置の通知）・KGlobalAccel（付箋を隠すキー）・トレイ・自動起動・シグナル | `crates/fusen-desktop/src/platform/linux_kde.rs` |
 | Windows: 付箋ウィンドウの制御（サブクラス・層・DPI・クローク）・付箋を隠すキー（RegisterHotKey）・単一インスタンス・トレイ・自動起動 | `crates/fusen-desktop/src/platform/windows.rs` |

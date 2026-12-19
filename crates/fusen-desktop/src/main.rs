@@ -24,7 +24,6 @@ mod palette;
 mod platform;
 mod settings;
 mod slideshow;
-mod sync;
 
 use std::sync::Arc;
 
