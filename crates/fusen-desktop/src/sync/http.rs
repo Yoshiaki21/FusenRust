@@ -9,8 +9,8 @@ use std::time::Duration;
 use fusen_core::sync::Transport;
 use fusen_core::{AttachmentMeta, CoreError, Result};
 use fusen_proto::{
-    API_PREFIX, ChangesResponse, NoteHistoryResponse, PurgeResponse, PushRevisionRequest,
-    PushRevisionResponse,
+    API_PREFIX, ChangesResponse, DevicesResponse, NoteHistoryResponse, PurgeResponse,
+    PushRevisionRequest, PushRevisionResponse, PutPlacedRequest,
 };
 use futures_util::StreamExt as _;
 use tokio::io::AsyncWriteExt as _;
@@ -200,6 +200,28 @@ impl Transport for HttpTransport {
     async fn purge_note(&self, note_id: Uuid) -> Result<PurgeResponse> {
         let resp = self
             .req(reqwest::Method::POST, &format!("/notes/{note_id}/purge"))
+            .send()
+            .await
+            .map_err(terr)?;
+        check(resp).await?.json().await.map_err(terr)
+    }
+
+    async fn put_placed(&self, note_ids: &[Uuid]) -> Result<()> {
+        let resp = self
+            .req(reqwest::Method::PUT, "/placed")
+            .json(&PutPlacedRequest {
+                note_ids: note_ids.to_vec(),
+            })
+            .send()
+            .await
+            .map_err(terr)?;
+        check(resp).await?;
+        Ok(())
+    }
+
+    async fn get_devices(&self) -> Result<DevicesResponse> {
+        let resp = self
+            .req(reqwest::Method::GET, "/devices")
             .send()
             .await
             .map_err(terr)?;

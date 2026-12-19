@@ -8,6 +8,7 @@
 //! - blob のハッシュ不一致の拒否
 //! - ほか: 冪等な再送、上限超過（413）、blob のない版の拒否、WebSocket の通知
 //! - 完全削除（D-014）: 全トークンの票で削除・無効にしたトークンは数えない・新しい版で票を数え直す・410
+//! - 貼ってある集合（D-024）: 置き換え・他端末からの取得・revoke での消去・完全削除での消去・WebSocket の通知
 
 use std::path::Path;
 use std::time::Duration;
@@ -15,8 +16,8 @@ use std::time::Duration;
 use fusen_core::sync::{self, Transport};
 use fusen_core::{AttachmentMeta, CoreError, Result as CoreResult, Store, color};
 use fusen_proto::{
-    ChangesResponse, NoteHistoryResponse, PurgeResponse, PurgeState, PushRevisionRequest,
-    PushRevisionResponse, RevisionKind, WsMessage,
+    ChangesResponse, DevicesResponse, NoteHistoryResponse, PurgeResponse, PurgeState,
+    PushRevisionRequest, PushRevisionResponse, PutPlacedRequest, RevisionKind, WsMessage,
 };
 use fusen_server::{AppState, Db, db, router};
 use futures_util::StreamExt as _;
@@ -201,6 +202,28 @@ impl Transport for Http {
     async fn purge_note(&self, note_id: Uuid) -> CoreResult<PurgeResponse> {
         let resp = self
             .req(reqwest::Method::POST, &format!("/notes/{note_id}/purge"))
+            .send()
+            .await
+            .map_err(terr)?;
+        check(resp).await?.json().await.map_err(terr)
+    }
+
+    async fn put_placed(&self, note_ids: &[Uuid]) -> CoreResult<()> {
+        let resp = self
+            .req(reqwest::Method::PUT, "/placed")
+            .json(&PutPlacedRequest {
+                note_ids: note_ids.to_vec(),
+            })
+            .send()
+            .await
+            .map_err(terr)?;
+        check(resp).await?;
+        Ok(())
+    }
+
+    async fn get_devices(&self) -> CoreResult<DevicesResponse> {
+        let resp = self
+            .req(reqwest::Method::GET, "/devices")
             .send()
             .await
             .map_err(terr)?;
@@ -835,4 +858,187 @@ async fn purge_does_not_reuse_server_seq() {
     assert!(h.last().unwrap().server_seq.unwrap() > before);
     sync::sync_once(&b, &tb).await.unwrap();
     assert_eq!(b.note(keep).unwrap().content, "削除の後の編集");
+}
+
+// ----------------------------------------------------------------------
+// 貼ってある集合（D-024）
+// ----------------------------------------------------------------------
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_connect(srv: &TestServer, token: &str) -> Ws {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut req = format!("ws://{}/api/v1/ws", srv.addr)
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+    tokio_tungstenite::connect_async(req).await.unwrap().0
+}
+
+/// 次の通知を読む（5 秒で諦める）
+async fn next_ws_message(ws: &mut Ws) -> WsMessage {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match ws.next().await {
+                Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) => {
+                    return serde_json::from_str(&t).unwrap();
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("WebSocket が切れました: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("通知が届かない")
+}
+
+fn placed_of<'a>(d: &'a DevicesResponse, name: &str) -> &'a fusen_proto::DeviceInfo {
+    d.devices
+        .iter()
+        .find(|x| x.device_name == name)
+        .unwrap_or_else(|| panic!("端末 {name} がない: {d:?}"))
+}
+
+#[tokio::test]
+async fn placed_set_is_replaced_and_seen_from_other_device() {
+    let srv = TestServer::start(1024).await;
+    let (id_a, tok_a) = srv.token_with_id("a");
+    let ta = Http::new(&srv.base, &tok_a);
+    let tb = Http::new(&srv.base, &srv.token("b"));
+    // 一度も使っていないトークンは一覧に出さない
+    let _unused = srv.token("never-used");
+
+    // B を一度使ってから WebSocket で待つ
+    let d = tb.get_devices().await.unwrap();
+    assert_eq!(d.devices.len(), 1);
+    assert!(d.devices[0].is_self);
+    assert_eq!(d.devices[0].placed_updated_at, None);
+    let mut ws = ws_connect(&srv, &srv.token("watcher")).await;
+
+    // サーバーが知らない付箋 ID もそのまま受け付ける
+    let (n1, n2) = (Uuid::now_v7(), Uuid::now_v7());
+    ta.put_placed(&[n1, n2]).await.unwrap();
+    assert_eq!(next_ws_message(&mut ws).await, WsMessage::PlacedChanged);
+
+    let d = tb.get_devices().await.unwrap();
+    let a = placed_of(&d, "a");
+    assert_eq!(a.device_key, id_a);
+    assert!(!a.is_self);
+    let mut expect = vec![n1, n2];
+    expect.sort();
+    assert_eq!(a.placed_note_ids, expect);
+    assert!(a.placed_updated_at.is_some());
+    assert!(a.last_seen_at.is_some());
+    assert!(placed_of(&d, "b").is_self);
+    assert!(d.devices.iter().all(|x| x.device_name != "never-used"));
+
+    // 丸ごと置き換える。同じ集合をもう一度送っても通知しない
+    ta.put_placed(&[n2]).await.unwrap();
+    assert_eq!(next_ws_message(&mut ws).await, WsMessage::PlacedChanged);
+    ta.put_placed(&[n2]).await.unwrap();
+    let resp = ta
+        .push_revision(Uuid::now_v7(), &push_req(vec![]))
+        .await
+        .unwrap();
+    // 次に届くのは版の通知（集合の通知は飛ばされている）
+    assert_eq!(
+        next_ws_message(&mut ws).await,
+        WsMessage::Changed {
+            server_seq: resp.server_seq
+        }
+    );
+    let d = tb.get_devices().await.unwrap();
+    assert_eq!(placed_of(&d, "a").placed_note_ids, vec![n2]);
+
+    // 空の集合も「送った」として残る
+    ta.put_placed(&[]).await.unwrap();
+    let d = tb.get_devices().await.unwrap();
+    assert!(placed_of(&d, "a").placed_note_ids.is_empty());
+    assert!(placed_of(&d, "a").placed_updated_at.is_some());
+}
+
+#[tokio::test]
+async fn revoked_token_loses_placed_set() {
+    let srv = TestServer::start(1024).await;
+    let (id_a, tok_a) = srv.token_with_id("a");
+    let ta = Http::new(&srv.base, &tok_a);
+    let tb = Http::new(&srv.base, &srv.token("b"));
+    ta.put_placed(&[Uuid::now_v7()]).await.unwrap();
+    assert_eq!(tb.get_devices().await.unwrap().devices.len(), 2);
+
+    srv.db.with(|c| db::revoke_token(c, &id_a)).unwrap();
+    let d = tb.get_devices().await.unwrap();
+    assert_eq!(d.devices.len(), 1);
+    // B はまだ送っていないので、A の分が消えれば何も残らない
+    let left: i64 = srv
+        .db
+        .with(|c| {
+            c.query_row(
+                "SELECT (SELECT COUNT(*) FROM placed_sets) + (SELECT COUNT(*) FROM placed_set_meta)",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn purged_note_is_removed_from_placed_sets() {
+    let srv = TestServer::start(1024 * 1024).await;
+    let tok_a = srv.token("a");
+    let ta = Http::new(&srv.base, &tok_a);
+    let tb = Http::new(&srv.base, &srv.token("b"));
+    let (_da, a) = device();
+    let (_db, b) = device();
+    let (id, _) = trashed_note(&a, &ta, &b, &tb).await;
+    let keep = Uuid::now_v7();
+    ta.put_placed(&[id, keep]).await.unwrap();
+    tb.put_placed(&[id]).await.unwrap();
+    // 通知は A の接続で受ける（新しいトークンを使うと完全削除の票の数が変わるため）
+    let mut ws = ws_connect(&srv, &tok_a).await;
+
+    a.purge(id, false).unwrap();
+    b.purge(id, false).unwrap();
+    sync::sync_once(&a, &ta).await.unwrap();
+    let rep = sync::sync_once(&b, &tb).await.unwrap();
+    assert_eq!(rep.purges[0].1.state, PurgeState::Purged);
+    assert_eq!(next_ws_message(&mut ws).await, WsMessage::PlacedChanged);
+
+    let d = ta.get_devices().await.unwrap();
+    assert_eq!(placed_of(&d, "a").placed_note_ids, vec![keep]);
+    assert!(placed_of(&d, "b").placed_note_ids.is_empty());
+}
+
+/// core の同期エンジンで、端末 A の貼ってある集合を端末 B が取得して絞り込める
+#[tokio::test]
+async fn placed_set_through_core_sync() {
+    let srv = TestServer::start(1024 * 1024).await;
+    let (id_a, tok_a) = srv.token_with_id("a");
+    let ta = Http::new(&srv.base, &tok_a);
+    let tb = Http::new(&srv.base, &srv.token("b"));
+    let (_da, a) = device();
+    let (_db, b) = device();
+    let n = a.create_note("貼る", color::YELLOW).unwrap().note_id;
+    a.create_note("貼らない", color::YELLOW).unwrap();
+    a.ensure_placement(n, 300.0, 200.0).unwrap();
+    sync::sync_once(&a, &ta).await.unwrap();
+    assert!(sync::sync_placed(&a, &ta, true, true).await.unwrap().sent);
+
+    sync::sync_once(&b, &tb).await.unwrap();
+    assert!(
+        sync::sync_placed(&b, &tb, false, true)
+            .await
+            .unwrap()
+            .devices_changed
+    );
+    let filter = fusen_core::PlacedFilter {
+        device_keys: vec![id_a],
+        unplaced: false,
+    };
+    let notes = b.search_filtered("", &filter).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].note_id, n);
 }

@@ -20,7 +20,9 @@ pub mod sync;
 
 pub use error::{CoreError, Result};
 pub use fusen_proto::{AttachmentMeta, Revision, RevisionKind};
-pub use store::{Draft, NoteSnapshot, Placement, RemoteApplyReport, Store};
+pub use store::{
+    Draft, NoteSnapshot, PlacedFilter, Placement, RemoteApplyReport, RemoteDevice, Store,
+};
 
 /// 1 ファイルの添付の上限サイズの既定値（500 MB）
 pub const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;

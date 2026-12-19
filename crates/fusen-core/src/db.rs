@@ -110,6 +110,23 @@ CREATE TABLE slideshow_positions (
   PRIMARY KEY (note_id, directive)
 );
 "#,
+    // v5: 全端末の貼ってある集合の写し（docs/decisions.md D-024。サーバーの GET /devices から取得し、
+    // オフラインでも絞り込めるように持つ）
+    r#"
+CREATE TABLE remote_devices (
+  device_key        TEXT PRIMARY KEY,
+  device_name       TEXT NOT NULL,
+  is_self           INTEGER NOT NULL,
+  placed_updated_at TEXT,
+  last_seen_at      TEXT
+);
+
+CREATE TABLE remote_placed (
+  device_key  TEXT NOT NULL,
+  note_id     TEXT NOT NULL,
+  PRIMARY KEY (device_key, note_id)
+);
+"#,
 ];
 
 /// 接続の初期設定とマイグレーションを行う。

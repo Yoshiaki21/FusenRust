@@ -40,8 +40,8 @@ pub struct AppState {
     pub db: Db,
     pub blobs_dir: PathBuf,
     pub max_upload_bytes: u64,
-    /// 新しい版を受け付けたら受付番号を流す（WebSocket の購読者へ）
-    pub changes: broadcast::Sender<i64>,
+    /// WebSocket の購読者へ流す通知（新しい版の受付・貼ってある集合の変更）
+    pub events: broadcast::Sender<fusen_proto::WsMessage>,
 }
 
 impl AppState {
@@ -49,12 +49,12 @@ impl AppState {
         let blobs_dir = data_dir.join("blobs");
         std::fs::create_dir_all(blobs_dir.join("tmp"))
             .with_context(|| format!("blob の保存先を作れません: {blobs_dir:?}"))?;
-        let (changes, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(256);
         Ok(Self {
             db,
             blobs_dir,
             max_upload_bytes,
-            changes,
+            events,
         })
     }
 

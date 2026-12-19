@@ -1,5 +1,6 @@
 //! 同期エンジンのテスト。仮のサーバー（メモリ上）を 2 つの端末で共有して確かめる:
-//! 同期・オフライン中の編集の後送り・競合の印・仮番号の確定・冪等な再送・添付の送受信・完全削除（D-014）
+//! 同期・オフライン中の編集の後送り・競合の印・仮番号の確定・冪等な再送・添付の送受信・完全削除（D-014）・
+//! 貼ってある集合（D-024）
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -7,10 +8,12 @@ use std::sync::Mutex;
 
 use fusen_core::blob::sha256_hex;
 use fusen_core::sync::{self, Transport};
-use fusen_core::{AttachmentMeta, CoreError, Result, Revision, Store, color};
+use fusen_core::{
+    AttachmentMeta, CoreError, PlacedFilter, Placement, Result, Revision, Store, color,
+};
 use fusen_proto::{
-    ChangesResponse, NoteHistoryResponse, PurgeResponse, PurgeState, PushRevisionRequest,
-    PushRevisionResponse,
+    ChangesResponse, DeviceInfo, DevicesResponse, NoteHistoryResponse, PurgeResponse, PurgeState,
+    PushRevisionRequest, PushRevisionResponse,
 };
 use futures_lite::future::block_on;
 use uuid::Uuid;
@@ -39,6 +42,10 @@ struct ServerState {
     purged: HashSet<Uuid>,
     /// 差分の応答の max_server_seq を差し替える（巻き戻ったサーバーの代わり）
     max_seq_override: Option<i64>,
+    /// 端末 → 貼ってある集合（一度も送っていなければ None）。キーに入っている端末が「有効な端末」
+    placed: HashMap<u32, Option<Vec<Uuid>>>,
+    /// put_placed を受け取った回数
+    placed_puts: usize,
 }
 
 impl FakeServer {
@@ -62,6 +69,21 @@ impl FakeServer {
         let s = Self::default();
         s.state.lock().unwrap().voters = voters;
         s
+    }
+    fn register_device(&self, id: u32) {
+        self.state.lock().unwrap().placed.entry(id).or_insert(None);
+    }
+    fn placed_of(&self, id: u32) -> Option<Vec<Uuid>> {
+        self.state
+            .lock()
+            .unwrap()
+            .placed
+            .get(&id)
+            .cloned()
+            .flatten()
+    }
+    fn placed_puts(&self) -> usize {
+        self.state.lock().unwrap().placed_puts
     }
     fn note_revision_count(&self, note_id: Uuid) -> usize {
         let st = self.state.lock().unwrap();
@@ -278,6 +300,33 @@ impl Transport for Client<'_> {
                 Ok(done(PurgeState::Purged))
             }
         }
+    }
+
+    async fn put_placed(&self, note_ids: &[Uuid]) -> Result<()> {
+        self.check()?;
+        let mut st = self.server.state.lock().unwrap();
+        st.placed.insert(self.id, Some(note_ids.to_vec()));
+        st.placed_puts += 1;
+        Ok(())
+    }
+
+    async fn get_devices(&self) -> Result<DevicesResponse> {
+        self.check()?;
+        let st = self.server.state.lock().unwrap();
+        let mut devices: Vec<DeviceInfo> = st
+            .placed
+            .iter()
+            .map(|(id, placed)| DeviceInfo {
+                device_key: format!("dev-{id}"),
+                device_name: format!("端末{id}"),
+                is_self: *id == self.id,
+                placed_note_ids: placed.clone().unwrap_or_default(),
+                placed_updated_at: placed.as_ref().map(|_| chrono::Utc::now()),
+                last_seen_at: None,
+            })
+            .collect();
+        devices.sort_by(|a, b| a.device_key.cmp(&b.device_key));
+        Ok(DevicesResponse { devices })
     }
 }
 
@@ -832,4 +881,130 @@ fn pull_restarts_when_server_seq_is_behind() {
     block_on(sync::sync_once(&b, &online(&server))).unwrap();
     assert_eq!(b.history(id).unwrap().len(), 2, "取り直しても重複しない");
     assert_eq!(b.last_server_seq().unwrap(), 2);
+}
+
+// ----------------------------------------------------------------------
+// 貼ってある集合（D-024）
+// ----------------------------------------------------------------------
+
+fn paste(store: &Store, note_id: Uuid, visible: bool) {
+    let p = store.ensure_placement(note_id, 300.0, 200.0).unwrap();
+    store.set_placement(&Placement { visible, ..p }).unwrap();
+}
+
+#[test]
+fn placed_set_is_sent_when_changed_and_seen_from_other_device() {
+    let server = FakeServer::default();
+    server.register_device(1);
+    server.register_device(2);
+    let (_da, a) = device();
+    let (_db, b) = device();
+    let (ta, tb) = (online_as(&server, 1), online_as(&server, 2));
+
+    let n1 = a.create_note("貼る", color::DEFAULT).unwrap().note_id;
+    let n2 = a.create_note("貼らない", color::DEFAULT).unwrap().note_id;
+    paste(&a, n1, true);
+    assert!(a.is_placed_dirty().unwrap());
+    block_on(sync::sync_once(&a, &ta)).unwrap();
+    let r = block_on(sync::sync_placed(&a, &ta, false, true)).unwrap();
+    assert!(r.sent);
+    assert!(!a.is_placed_dirty().unwrap());
+    assert_eq!(server.placed_of(1), Some(vec![n1]));
+
+    // 変わっていなければ送らない
+    let r = block_on(sync::sync_placed(&a, &ta, false, true)).unwrap();
+    assert!(!r.sent);
+    assert_eq!(server.placed_puts(), 1);
+
+    // 端末 B から見える。B はまだ集合を送っていないので「送ったことがない」
+    block_on(sync::sync_once(&b, &tb)).unwrap();
+    let r = block_on(sync::sync_placed(&b, &tb, false, true)).unwrap();
+    assert!(r.devices_changed);
+    let devices = b.remote_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    let me = devices.iter().find(|d| d.is_self).unwrap();
+    assert_eq!(me.device_key, "dev-2");
+    assert!(me.placed_updated_at.is_none());
+    let other = devices.iter().find(|d| !d.is_self).unwrap();
+    assert_eq!(
+        (other.device_name.as_str(), other.placed_count),
+        ("端末1", 1)
+    );
+    assert!(other.placed_updated_at.is_some());
+    assert_eq!(b.placed_devices_of(n1).unwrap(), vec!["dev-1".to_string()]);
+
+    // 絞り込み: 端末 1 に貼ってある / どこにも貼っていない / 両方
+    let only = |keys: &[&str], unplaced| PlacedFilter {
+        device_keys: keys.iter().map(|s| s.to_string()).collect(),
+        unplaced,
+    };
+    let ids =
+        |v: Vec<fusen_core::NoteSnapshot>| v.into_iter().map(|n| n.note_id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(b.search_filtered("", &only(&["dev-1"], false)).unwrap()),
+        vec![n1]
+    );
+    assert_eq!(
+        ids(b.search_filtered("", &only(&[], true)).unwrap()),
+        vec![n2]
+    );
+    assert_eq!(
+        b.search_filtered("", &only(&["dev-1"], true))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        b.search_filtered("", &PlacedFilter::default())
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        b.search_filtered("貼らない", &only(&["dev-1"], false))
+            .unwrap()
+            .is_empty()
+    );
+
+    // 自分の端末は送る前から手元の配置で絞り込める
+    paste(&b, n2, true);
+    assert_eq!(
+        ids(b.search_filtered("", &only(&["dev-2"], false)).unwrap()),
+        vec![n2]
+    );
+    assert_eq!(b.remote_devices().unwrap()[0].placed_count, 1);
+}
+
+#[test]
+fn placed_set_unsent_while_offline_is_sent_later() {
+    let server = FakeServer::default();
+    server.register_device(1);
+    let (_da, a) = device();
+    let n = a.create_note("x", color::DEFAULT).unwrap().note_id;
+    paste(&a, n, true);
+    assert!(block_on(sync::sync_placed(&a, &offline(&server), false, true)).is_err());
+    // 失敗したら印が戻る
+    assert!(a.is_placed_dirty().unwrap());
+    block_on(sync::sync_placed(&a, &online_as(&server, 1), false, false)).unwrap();
+    assert_eq!(server.placed_of(1), Some(vec![n]));
+
+    // 外す・完全削除でも集合が変わる
+    paste(&a, n, false);
+    assert!(a.is_placed_dirty().unwrap());
+    block_on(sync::sync_placed(&a, &online_as(&server, 1), false, false)).unwrap();
+    assert_eq!(server.placed_of(1), Some(vec![]));
+    paste(&a, n, true);
+    block_on(sync::sync_placed(&a, &online_as(&server, 1), false, false)).unwrap();
+    a.trash(n).unwrap();
+    // ごみ箱に入れても配置は残る（表示側で除く）
+    assert!(!a.is_placed_dirty().unwrap());
+    a.purge(n, true).unwrap();
+    assert!(a.is_placed_dirty().unwrap());
+    assert!(a.placed_note_ids().unwrap().is_empty());
+
+    // 接続のたびに force で送る
+    block_on(sync::sync_placed(&a, &online_as(&server, 1), false, false)).unwrap();
+    let puts = server.placed_puts();
+    block_on(sync::sync_placed(&a, &online_as(&server, 1), true, false)).unwrap();
+    assert_eq!(server.placed_puts(), puts + 1);
 }

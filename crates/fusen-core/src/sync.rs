@@ -7,13 +7,15 @@
 //! 3. 応答で仮番号を確定番号に置き換える
 //! 4. [`report_purges`]: この端末で完全に削除した付箋の票を送る（docs/decisions.md D-014）
 //!
+//! 貼ってある集合（D-024）は [`sync_placed`] で別に送受信する（古いサーバーで失敗しても版の同期を止めないため）。
+//!
 //! WebSocket の購読や再接続の間隔は呼び出し側（デスクトップアプリ）が担当する。
 
 use std::path::{Path, PathBuf};
 
 use fusen_proto::{
-    ChangesResponse, NoteHistoryResponse, PurgeResponse, PurgeState, PushRevisionRequest,
-    PushRevisionResponse,
+    ChangesResponse, DevicesResponse, NoteHistoryResponse, PurgeResponse, PurgeState,
+    PushRevisionRequest, PushRevisionResponse,
 };
 use uuid::Uuid;
 
@@ -48,6 +50,10 @@ pub trait Transport {
     async fn get_note_history(&self, note_id: Uuid) -> Result<Option<NoteHistoryResponse>>;
     /// `POST /notes/{note_id}/purge`（この端末で完全に削除した票）
     async fn purge_note(&self, note_id: Uuid) -> Result<PurgeResponse>;
+    /// `PUT /placed`（この端末の貼ってある集合を丸ごと置き換える。D-024）
+    async fn put_placed(&self, note_ids: &[Uuid]) -> Result<()>;
+    /// `GET /devices`（有効な全端末と、それぞれの貼ってある集合。D-024）
+    async fn get_devices(&self) -> Result<DevicesResponse>;
 }
 
 /// 送信の結果
@@ -195,6 +201,46 @@ pub async fn report_purges<T: Transport>(
         out.push((note_id, resp));
     }
     Ok(out)
+}
+
+/// 貼ってある集合の送受信の結果
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacedReport {
+    /// この端末の集合を送った
+    pub sent: bool,
+    /// 全端末の集合の写しが変わった
+    pub devices_changed: bool,
+}
+
+/// 貼ってある集合を送り（変わっていれば。`force` なら必ず）、全端末の集合を取り直す（D-024）。
+///
+/// 送信に失敗したら印を戻し、次の同期で送り直す。
+/// `fetch` が false なら取得はしない（集合を送るだけ）。
+pub async fn sync_placed<T: Transport>(
+    store: &Store,
+    transport: &T,
+    force: bool,
+    fetch: bool,
+) -> Result<PlacedReport> {
+    let mut report = PlacedReport::default();
+    if let Some(ids) = store.take_placed_for_send(force)? {
+        if let Err(e) = transport.put_placed(&ids).await {
+            store.mark_placed_dirty()?;
+            return Err(e);
+        }
+        tracing::info!("貼ってある集合を送りました（{} 枚）", ids.len());
+        report.sent = true;
+    }
+    if fetch {
+        report.devices_changed = pull_devices(store, transport).await?;
+    }
+    Ok(report)
+}
+
+/// 全端末の貼ってある集合を取得して写しを置き換える。写しが変わったら true
+pub async fn pull_devices<T: Transport>(store: &Store, transport: &T) -> Result<bool> {
+    let devices = transport.get_devices().await?;
+    store.replace_remote_devices(&devices)
 }
 
 /// 未送信の添付なら、blob（サーバーになければ）→ メタデータの順に送る

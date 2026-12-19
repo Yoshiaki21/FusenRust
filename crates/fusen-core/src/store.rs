@@ -23,6 +23,9 @@ use uuid::Uuid;
 use crate::blob::BlobStore;
 use crate::{AttachmentMeta, CoreError, Result, Revision, RevisionKind, db};
 
+mod placed;
+pub use placed::{PlacedFilter, RemoteDevice};
+
 /// sync_state のキー: この端末の ID
 const KEY_DEVICE_ID: &str = "device_id";
 /// sync_state のキー: 取り込み済みの最後の受付番号
@@ -649,9 +652,21 @@ impl Store {
         Ok(rows)
     }
 
-    /// 配置を保存する（位置・サイズ・最前面の変更。版は作らない）
+    /// 配置を保存する（位置・サイズ・最前面の変更。版は作らない）。
+    ///
+    /// 貼る・外す（`visible` の変化）で貼ってある集合が変わったら、送信待ちの印を立てる（D-024）
     pub fn set_placement(&self, p: &Placement) -> Result<()> {
         let conn = self.lock();
+        let was_visible: Option<bool> = conn
+            .query_row(
+                "SELECT visible FROM placements WHERE note_id = ?1",
+                [p.note_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if was_visible.unwrap_or(false) != p.visible {
+            placed::mark_dirty(&conn)?;
+        }
         conn.execute(
             "INSERT INTO placements (note_id, monitor_key, x, y, width, height, always_on_top, visible)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -1183,6 +1198,15 @@ fn has_unsent(conn: &Connection, note_id: Uuid) -> Result<bool> {
 /// 他の付箋の版が参照している添付は残す。
 fn delete_note_rows(tx: &Transaction<'_>, note_id: Uuid) -> Result<Vec<String>> {
     let id = note_id.to_string();
+    // 貼ってあった付箋なら、貼ってある集合が変わる（D-024）
+    let was_visible: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM placements WHERE note_id = ?1 AND visible = 1)",
+        [&id],
+        |r| r.get(0),
+    )?;
+    if was_visible {
+        placed::mark_dirty(tx)?;
+    }
     let targets: Vec<(String, String)> = tx
         .prepare(
             "SELECT attachment_id, sha256 FROM attachments

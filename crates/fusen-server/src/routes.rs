@@ -8,11 +8,12 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use fusen_proto::{
-    API_PREFIX, AttachmentMeta, ChangesQuery, ChangesResponse, NoteHistoryResponse, PurgeResponse,
-    PushRevisionRequest, PushRevisionResponse, WsMessage,
+    API_PREFIX, AttachmentMeta, ChangesQuery, ChangesResponse, DevicesResponse,
+    NoteHistoryResponse, PurgeResponse, PurgeState, PushRevisionRequest, PushRevisionResponse,
+    PutPlacedRequest, WsMessage,
 };
 use futures_util::StreamExt as _;
 use sha2::{Digest, Sha256};
@@ -39,6 +40,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/notes/{note_id}/purge", post(purge_note))
         .route("/attachments", post(register_attachment))
+        .route("/placed", put(put_placed))
+        .route("/devices", get(get_devices))
         .route("/ws", get(websocket))
         .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))
         // blob は大きいので本文の上限を外し、受け取りながら上限を自分で確かめる
@@ -138,6 +141,10 @@ async fn purge_note(
         resp.remaining
     );
     crate::remove_blobs(&st.blobs_dir, &unused);
+    if resp.state == PurgeState::Purged {
+        // 全端末の貼ってある集合からも消えたかもしれない（D-024）
+        let _ = st.events.send(WsMessage::PlacedChanged);
+    }
     Ok(Json(resp))
 }
 
@@ -165,9 +172,46 @@ async fn push_revision(
             if resp.conflict { "（競合）" } else { "" }
         );
         // 購読者がいなくてもエラーにしない
-        let _ = st.changes.send(resp.server_seq);
+        let _ = st.events.send(WsMessage::Changed {
+            server_seq: resp.server_seq,
+        });
     }
     Ok(Json(resp))
+}
+
+// ----------------------------------------------------------------------
+// 貼ってある集合（docs/decisions.md D-024）
+// ----------------------------------------------------------------------
+
+/// 呼び出した端末の貼ってある集合を丸ごと置き換える。変わったら全端末に知らせる
+async fn put_placed(
+    State(st): State<AppState>,
+    Extension(device): Extension<AuthDevice>,
+    Json(req): Json<PutPlacedRequest>,
+) -> Result<StatusCode, ApiError> {
+    let token_id = device.token_id.clone();
+    let count = req.note_ids.len();
+    let changed = st
+        .db
+        .call(move |c| db::put_placed(c, &token_id, &req.note_ids))
+        .await?;
+    if changed {
+        tracing::info!(
+            "貼ってある集合を受け取りました: 端末 {}（{count} 枚）",
+            device.device_name
+        );
+        let _ = st.events.send(WsMessage::PlacedChanged);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 有効な全端末の一覧と、それぞれの貼ってある集合
+async fn get_devices(
+    State(st): State<AppState>,
+    Extension(device): Extension<AuthDevice>,
+) -> Result<Json<DevicesResponse>, ApiError> {
+    let token_id = device.token_id;
+    Ok(Json(st.db.call(move |c| db::devices(c, &token_id)).await?))
 }
 
 // ----------------------------------------------------------------------
@@ -316,19 +360,20 @@ async fn receive_to_file(body: Body, tmp: &std::path::Path, max: u64) -> Result<
 // WebSocket
 // ----------------------------------------------------------------------
 
-/// 新しい版を受け付けたら `{"type":"changed","server_seq":N}` を全端末に送る
+/// 新しい版を受け付けたら `{"type":"changed","server_seq":N}`、
+/// 貼ってある集合が変わったら `{"type":"placed_changed"}` を全端末に送る
 async fn websocket(
     State(st): State<AppState>,
     Extension(device): Extension<AuthDevice>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let rx = st.changes.subscribe();
+    let rx = st.events.subscribe();
     ws.on_upgrade(move |socket| ws_loop(socket, rx, device))
 }
 
 async fn ws_loop(
     mut socket: WebSocket,
-    mut rx: tokio::sync::broadcast::Receiver<i64>,
+    mut rx: tokio::sync::broadcast::Receiver<WsMessage>,
     device: AuthDevice,
 ) {
     tracing::info!("WebSocket 接続: {}", device.device_name);
@@ -337,13 +382,14 @@ async fn ws_loop(
     loop {
         tokio::select! {
             msg = rx.recv() => {
-                let seq = match msg {
-                    Ok(seq) => seq,
-                    // 取りこぼした: 最新の番号だけ知らせれば、端末が差分を取りに来る
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                let msg = match msg {
+                    Ok(m) => m,
+                    // 取りこぼした: 何を落としたか分からないので、集合の変更を知らせて取り直してもらう。
+                    // 版は次に届く changed で差分を取りに来る
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => WsMessage::PlacedChanged,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                let text = match serde_json::to_string(&WsMessage::Changed { server_seq: seq }) {
+                let text = match serde_json::to_string(&msg) {
                     Ok(t) => t,
                     Err(_) => continue,
                 };

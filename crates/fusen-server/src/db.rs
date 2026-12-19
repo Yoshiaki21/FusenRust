@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use fusen_proto::{
-    AttachmentMeta, ChangesResponse, NoteHistoryResponse, PurgeResponse, PurgeState,
-    PushRevisionRequest, PushRevisionResponse, Revision,
+    AttachmentMeta, ChangesResponse, DeviceInfo, DevicesResponse, NoteHistoryResponse,
+    PurgeResponse, PurgeState, PushRevisionRequest, PushRevisionResponse, Revision,
 };
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -100,6 +100,20 @@ CREATE TABLE meta (
 );
 INSERT INTO meta (key, value)
   SELECT 'last_server_seq', COALESCE(MAX(server_seq), 0) FROM revisions;
+"#,
+    // v5: 端末（トークン）ごとの貼ってある集合（docs/decisions.md D-024）。
+    // 集合が空でも「送ったことがある」と分かるよう、更新日時は別のテーブルに置く
+    r#"
+CREATE TABLE placed_sets (
+  token_id  TEXT NOT NULL,
+  note_id   TEXT NOT NULL,
+  PRIMARY KEY (token_id, note_id)
+);
+
+CREATE TABLE placed_set_meta (
+  token_id    TEXT PRIMARY KEY,
+  updated_at  TEXT NOT NULL
+);
 "#,
 ];
 
@@ -501,7 +515,8 @@ fn purge_note_rows(tx: &Connection, note_id: Uuid) -> Result<Vec<String>, ApiErr
             shas.push(sha);
         }
     }
-    for table in ["revisions", "notes", "purge_votes"] {
+    // 全端末の貼ってある集合からも消す（D-024）
+    for table in ["revisions", "notes", "purge_votes", "placed_sets"] {
         tx.execute(&format!("DELETE FROM {table} WHERE note_id = ?1"), [&id])?;
     }
     tx.execute(
@@ -653,6 +668,8 @@ pub fn revoke_token(conn: &Connection, id_or_prefix: &str) -> anyhow::Result<boo
                 "UPDATE tokens SET revoked_at = ?1 WHERE token_id = ?2",
                 params![fmt_time(Utc::now()), id],
             )?;
+            // 無効な端末を絞り込みに出さないよう、貼ってある集合も消す（D-024）
+            delete_placed_set(conn, id)?;
             Ok(true)
         }
         _ => anyhow::bail!(
@@ -682,6 +699,94 @@ pub fn verify_token(conn: &Connection, token: &str) -> Result<Option<AuthDevice>
         )?;
     }
     Ok(found)
+}
+
+// ----------------------------------------------------------------------
+// 貼ってある集合（docs/decisions.md D-024）
+// ----------------------------------------------------------------------
+
+/// 端末の貼ってある集合を丸ごと置き換える。サーバーが知らない付箋 ID もそのまま保存する。
+/// 集合が変わった（初めて送られた場合を含む）なら true
+pub fn put_placed(
+    conn: &mut Connection,
+    token_id: &str,
+    note_ids: &[Uuid],
+) -> Result<bool, ApiError> {
+    let tx = conn.transaction()?;
+    let had_meta: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM placed_set_meta WHERE token_id = ?1)",
+        [token_id],
+        |r| r.get(0),
+    )?;
+    let mut old: Vec<String> = tx
+        .prepare("SELECT note_id FROM placed_sets WHERE token_id = ?1")?
+        .query_map([token_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut new: Vec<String> = note_ids.iter().map(Uuid::to_string).collect();
+    old.sort();
+    new.sort();
+    new.dedup();
+    let changed = !had_meta || old != new;
+    if changed {
+        tx.execute("DELETE FROM placed_sets WHERE token_id = ?1", [token_id])?;
+        let mut stmt = tx.prepare("INSERT INTO placed_sets (token_id, note_id) VALUES (?1, ?2)")?;
+        for id in &new {
+            stmt.execute(params![token_id, id])?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO placed_set_meta (token_id, updated_at) VALUES (?1, ?2)
+         ON CONFLICT(token_id) DO UPDATE SET updated_at = excluded.updated_at",
+        params![token_id, fmt_time(Utc::now())],
+    )?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// 有効な全端末と、それぞれの貼ってある集合。
+/// 「有効」は完全削除の票と同じく、無効にしておらず一度でも使われたトークン（D-014）
+pub fn devices(conn: &Connection, self_token_id: &str) -> Result<DevicesResponse, ApiError> {
+    let mut stmt = conn.prepare(
+        "SELECT t.token_id, t.device_name, m.updated_at, t.last_used_at
+         FROM tokens t LEFT JOIN placed_set_meta m ON m.token_id = t.token_id
+         WHERE t.revoked_at IS NULL AND t.last_used_at IS NOT NULL
+         ORDER BY t.created_at",
+    )?;
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut ids_stmt =
+        conn.prepare("SELECT note_id FROM placed_sets WHERE token_id = ?1 ORDER BY note_id")?;
+    let mut devices = Vec::with_capacity(rows.len());
+    for (token_id, device_name, updated_at, last_used_at) in rows {
+        let placed_note_ids = ids_stmt
+            .query_map([&token_id], |r| col_uuid(r, 0))?
+            .collect::<rusqlite::Result<_>>()?;
+        devices.push(DeviceInfo {
+            is_self: token_id == self_token_id,
+            device_key: token_id,
+            device_name,
+            placed_note_ids,
+            placed_updated_at: updated_at.as_deref().map(parse_time).transpose()?,
+            last_seen_at: last_used_at.as_deref().map(parse_time).transpose()?,
+        });
+    }
+    Ok(DevicesResponse { devices })
+}
+
+fn delete_placed_set(conn: &Connection, token_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM placed_sets WHERE token_id = ?1", [token_id])?;
+    conn.execute(
+        "DELETE FROM placed_set_meta WHERE token_id = ?1",
+        [token_id],
+    )?;
+    Ok(())
+}
+
+fn parse_time(s: &str) -> Result<DateTime<Utc>, ApiError> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|t| t.with_timezone(&Utc))
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("不正な日時 {s}: {e}")))
 }
 
 // ----------------------------------------------------------------------
@@ -742,6 +847,7 @@ pub fn delete_revoked_token(conn: &mut Connection, token_id: &str) -> Result<boo
     )?;
     if n == 1 {
         tx.execute("DELETE FROM purge_votes WHERE token_id = ?1", [token_id])?;
+        delete_placed_set(&tx, token_id)?;
     }
     tx.commit()?;
     Ok(n == 1)

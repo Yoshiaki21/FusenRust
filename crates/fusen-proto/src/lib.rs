@@ -234,12 +234,46 @@ pub struct PurgeResponse {
     pub remaining: u32,
 }
 
+/// `PUT /placed` の本文: 呼び出した端末（トークン）の貼ってある集合を丸ごと置き換える（D-024）
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutPlacedRequest {
+    pub note_ids: Vec<Uuid>,
+}
+
+/// `GET /devices` の 1 端末分
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// 端末キー（サーバーのトークン ID）
+    pub device_key: String,
+    /// トークンを発行したときの端末名
+    pub device_name: String,
+    /// 呼び出した端末自身か
+    pub is_self: bool,
+    /// この端末に貼ってある付箋
+    pub placed_note_ids: Vec<Uuid>,
+    /// 集合を最後に受け取った時刻。一度も送っていなければ `None`（古いデスクトップ版など）
+    pub placed_updated_at: Option<DateTime<Utc>>,
+    /// 最後にサーバーへ接続した時刻
+    pub last_seen_at: Option<DateTime<Utc>>,
+}
+
+/// `GET /devices` の応答（有効な全端末）
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicesResponse {
+    pub devices: Vec<DeviceInfo>,
+}
+
 /// WebSocket でサーバーから送るメッセージ
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsMessage {
     /// 新しい版を受け付けた
     Changed { server_seq: i64 },
+    /// どれかの端末の貼ってある集合が変わった（D-024）
+    PlacedChanged,
+    /// このアプリの版が知らない種類（新しい版のサーバーが送った通知）。無視する
+    #[serde(other)]
+    Unknown,
 }
 
 /// エラー応答の本文
@@ -258,6 +292,22 @@ mod tests {
         assert_eq!(json, r#"{"type":"changed","server_seq":42}"#);
         let back: WsMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(back, WsMessage::Changed { server_seq: 42 });
+
+        let json = serde_json::to_string(&WsMessage::PlacedChanged).unwrap();
+        assert_eq!(json, r#"{"type":"placed_changed"}"#);
+        // 知らない種類の通知を受け取っても読める
+        let unknown: WsMessage = serde_json::from_str(r#"{"type":"future","x":1}"#).unwrap();
+        assert_eq!(unknown, WsMessage::Unknown);
+    }
+
+    #[test]
+    fn devices_json_matches_spec() {
+        let json = r#"{"devices":[{"device_key":"k","device_name":"cachyos-main","is_self":false,
+            "placed_note_ids":[],"placed_updated_at":null,"last_seen_at":"2026-12-19T12:05:00Z"}]}"#;
+        let d: DevicesResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(d.devices[0].device_name, "cachyos-main");
+        assert_eq!(d.devices[0].placed_updated_at, None);
+        assert!(d.devices[0].last_seen_at.is_some());
     }
 
     #[test]

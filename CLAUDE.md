@@ -62,6 +62,7 @@
 | API の型（版・添付・差分・WebSocket） | `crates/fusen-proto/src/lib.rs` |
 | 端末側 DB のスキーマ・マイグレーション | `crates/fusen-core/src/db.rs`（追加は MIGRATIONS の末尾に足すだけ） |
 | 付箋・版・ごみ箱・revert・下書き・配置・同期の記録・完全削除と墓標 | `crates/fusen-core/src/store.rs`（`Store`。完全削除は `purge`。D-014） |
+| 端末ごとの貼ってある集合（送信待ちの印・全端末の写し・端末での絞り込み） | `crates/fusen-core/src/store/placed.rs`（D-024。送受信は `sync.rs` の `sync_placed`） |
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
 | `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020） | `crates/fusen-core/src/markdown.rs` |
 | スライドショウの命令の読み取り・添付のワイルドカード・名前の自然順 | `crates/fusen-core/src/slideshow.rs`（D-021） |
@@ -69,8 +70,8 @@
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |
-| サーバーの API（ルーティング・認証・blob・WebSocket） | `crates/fusen-server/src/routes.rs` |
-| サーバーの DB（版の受け付け・競合・冪等・トークン・完全削除の票） | `crates/fusen-server/src/db.rs` |
+| サーバーの API（ルーティング・認証・blob・WebSocket・`/placed`・`/devices`） | `crates/fusen-server/src/routes.rs` |
+| サーバーの DB（版の受け付け・競合・冪等・トークン・完全削除の票・貼ってある集合） | `crates/fusen-server/src/db.rs` |
 | サーバーの起動・設定・トークン管理コマンド | `crates/fusen-server/src/lib.rs`, `src/main.rs` |
 | サーバーの管理画面（設定したときだけ別ポート 9010。ログイン・トークン管理） | `crates/fusen-server/src/admin.rs`（テストは `tests/admin.rs`。D-016） |
 | サーバーの結合テスト（テスト用の HTTP の Transport を含む） | `crates/fusen-server/tests/api.rs` |
@@ -112,6 +113,7 @@
 - fusen-proto / fusen-core に gpui・OS 固有の依存を入れない（Android 版で UniFFI から使うため）
 - 版は追記のみ。UPDATE は仮番号→確定番号の置き換え（`store.rs` の `confirm`）だけ。未同期の版は負の仮番号（D-004）
 - 同じ版の再送は op_id（UUIDv7）で冪等にする。版を後から指すときも番号ではなく op_id で覚える（番号は同期で変わる。D-004, D-010）
+- 貼ってある集合（付箋 ID だけ）は端末ごとにサーバーへ丸ごと送り、全端末で共有する。送信待ちの印は `set_placement` と完全削除が自動で立てる（D-024）
 - 完全削除は端末ごと。墓標を残してサーバーに票を送り、有効なトークン全部の票がそろったらサーバーからも消す。行を DELETE するのはこの完全削除だけ（D-014）
 - サーバーの受付番号は `meta.last_server_seq` で採番し、`MAX(server_seq)` から作らない（版を消すと番号を使い回し、端末が取りこぼす。D-015）
 - 付箋を貼るかどうかは端末ごと。配置（placements、同期しない）がない付箋はこの端末には貼っていない。他の端末の付箋を自動で貼らない（D-012）

@@ -84,6 +84,8 @@ impl AdminConfig {
 #[derive(Clone)]
 pub struct AdminState {
     db: Db,
+    /// 同期の API の WebSocket へ流す通知（端末の一覧が変わったことを知らせる。D-024）
+    events: tokio::sync::broadcast::Sender<fusen_proto::WsMessage>,
     data_dir: PathBuf,
     password_hash: [u8; 32],
     sessions: Arc<Mutex<HashMap<String, Session>>>,
@@ -112,6 +114,7 @@ impl AdminState {
     pub fn new(app: &AppState, data_dir: PathBuf, password: &str) -> Self {
         Self {
             db: app.db.clone(),
+            events: app.events.clone(),
             data_dir,
             password_hash: Sha256::digest(password.as_bytes()).into(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -393,6 +396,8 @@ async fn revoke_token(
     {
         Ok(Some(count)) => {
             tracing::info!("管理画面: トークンを無効にしました（{id}）");
+            // 端末の一覧と貼ってある集合が変わった（D-024）
+            let _ = st.events.send(fusen_proto::WsMessage::PlacedChanged);
             let mut msg = "トークンを無効にしました".to_string();
             if count > 0 {
                 msg.push_str(&format!(
@@ -431,6 +436,8 @@ async fn rename_token(
             {
                 Ok(true) => {
                     tracing::info!("管理画面: 端末名を変えました（{id} → {device}）");
+                    // 端末の一覧の名前が変わった（D-024）
+                    let _ = st.events.send(fusen_proto::WsMessage::PlacedChanged);
                     Flash::Info(format!("端末名を「{device}」に変えました"))
                 }
                 Ok(false) => Flash::Error("トークンが見つかりません".into()),
