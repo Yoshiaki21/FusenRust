@@ -23,7 +23,7 @@ use gpui_kit::component::{
     input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
-    text::TextView,
+    text::{MarkdownNode, MarkdownParseContext, TextView, markdown_ast},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -35,6 +35,26 @@ use crate::slideshow::{self, Show, SlideView};
 use crate::{app, images, palette};
 
 gpui_kit::actions!(fusen_note, [PasteAttachment]);
+
+/// 区切り線の独自のブロックの名前
+const RULE_BLOCK: &str = "fusen-rule";
+
+/// 区切り線（`---`）を独自のブロックにする。
+///
+/// TextView は区切り線をテーマの枠線の色（ごく薄い灰色）で描き、色を変える設定がないため、
+/// 淡い付箋の色の上では見えない。付箋の文字色を基にした色で自分で描く。
+fn parse_rule(node: &markdown_ast::Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+    matches!(node, markdown_ast::Node::ThematicBreak(_))
+        .then(|| MarkdownNode::new(RULE_BLOCK, ()).text("---"))
+}
+
+/// 区切り線を描く
+fn render_rule() -> AnyElement {
+    div()
+        .py(rems(0.4))
+        .child(div().h(px(1.)).bg(palette::rule()))
+        .into_any_element()
+}
 
 /// 編集中の下書きを保存する間隔
 const DRAFT_INTERVAL: Duration = Duration::from_secs(3);
@@ -1530,6 +1550,8 @@ impl NoteWindow {
                     .markdown_block_renderer(slideshow::BLOCK_NAME, move |node, _, _| {
                         slideshow::render_block(node, &slide_views, note_id)
                     })
+                    .markdown_block_parser(parse_rule)
+                    .markdown_block_renderer(RULE_BLOCK, |_, _, _| render_rule())
                     .text_color(rgb(palette::TEXT))
                     .image_source(move |uri| {
                         let key = uri.as_ref().strip_prefix(SCHEME).unwrap_or_default();

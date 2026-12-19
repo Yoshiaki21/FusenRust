@@ -7,6 +7,12 @@ use gpui_kit::{Hsla, Rgba, rgb};
 /// 付箋の文字色
 pub const TEXT: u32 = 0x2b2b2b;
 
+/// 本文の区切り線の色（文字色を薄めた色。どの付箋の色の上でも見えるように）
+pub fn rule() -> Hsla {
+    let c: Hsla = rgb(TEXT).into();
+    c.opacity(0.35)
+}
+
 /// パレットのキーと表示名・色
 pub const COLORS: &[(&str, &str, u32)] = &[
     (fusen_core::color::YELLOW, "黄", 0xfff3a8),

@@ -162,6 +162,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - gpui-component の Root は Linux の CSD ウィンドウに 20px の影を付ける。KWin の位置・サイズは影の内側なので、ウィンドウは影の分大きく開く（`app.rs` の `CSD_SHADOW`。Windows は影なしで 0）
 - gpui の `RenderImage` は BGRA。RGBA の画像は R と B を入れ替えて渡す
 - TextView の画像（`<img>` を含む）はクリックを受け取れず、大きさは本文の書式（`<img width>`）でしか指定できない。自分で描きたいものは `markdown_block_parser` / `markdown_block_renderer` の独自のブロックにする（描く関数は `Send + Sync` なので、ビューは `app.rs` から付箋の ID で探す。D-020, D-021）
+- TextView の区切り線・表の枠はテーマの枠線の色で描かれ、淡い付箋の上では見えない（`TextViewStyle` で変えられない）。区切り線は独自のブロックで描いている（D-019）
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
 - gpui は Linux / Windows で最後のウィンドウを閉じると終了するのが既定。トレイ常駐なので `app::init` で `QuitMode::Explicit` にしている（付箋がないときに管理画面を閉じても終了しない）
