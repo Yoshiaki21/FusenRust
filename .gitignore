@@ -1,3 +1,16 @@
 /target
 deploy/.env
 deploy/data/
+
+# Android（docs/android-spec.md 2.1）
+android/.gradle/
+android/**/build/
+android/.idea/
+android/.kotlin/
+android/local.properties
+# cargo-ndk が作る .so（ビルドのたびに作り直す）
+android/app/src/main/jniLibs/
+# 署名の鍵とパスワード
+*.jks
+*.keystore
+keystore.properties

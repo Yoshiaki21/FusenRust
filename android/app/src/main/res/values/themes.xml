@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 画面は Compose で描く。ここは起動直後の背景だけ -->
+    <style name="Theme.Fusen" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

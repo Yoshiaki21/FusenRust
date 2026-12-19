@@ -430,6 +430,30 @@
 - デスクトップの管理画面 → 設定 → 同期に、端末と貼ってある枚数を表示だけする。端末での絞り込みは付けない（仕様で任意。Android 版を優先）。
 - 実機の確認（2026-12-20、ユーザー）: CachyOS・Windows 11 の両方で、貼る / 外すがテスト用サーバーの `GET /devices` に反映されることを確認した（Phase A2 完了）。
 
+## D-025 Android 版のビルドと FFI の構成（2026-12-20、`docs/android-spec.md` Phase B）
+
+- アプリ ID は `com.gskraft.fusen`、アプリ名は「FusenRust」（ユーザー回答。デバッグ版も同じ ID で、実機には 1 つだけ入れる）。
+- バージョンは着手時点の最新安定版に固定: AGP 9.5.3（Kotlin は AGP 9 の組み込み）、Kotlin / Compose コンパイラ 2.5.0、Gradle 9.9.4（Wrapper）、
+  Compose BOM 2026.12.00、UniFFI 0.33.0、JNA 5.19.1。一覧は `android/gradle/libs.versions.toml`。
+- compileSdk は 37.2（Compose BOM 2026.12.00 が 37.1 以上を要求する）。targetSdk 37、minSdk 31。コンテナの SDK に `platforms;android-37.2` と `build-tools;37.0.0` を足した。
+- Rust のビルドは Gradle の `cargoNdk` タスク（`preBuild` の前）が `cargo ndk` を呼び、`app/src/main/jniLibs/` に置く。
+  デバッグ版でも `--release` で作る（debug の .so はデバッグ情報で 200 MB を超え、無線のインストールが遅いため）。ABI は既定で arm64-v8a だけ（`-PrustAbis=arm64-v8a,x86_64` で足せる）。
+- Kotlin のバインディングは `uniffiBindgen` タスクが、作った .so から UniFFI のライブラリモードで `app/build/generated/uniffi/` に作る（コミットしない）。
+  パッケージは `com.gskraft.fusen.ffi`（`crates/fusen-ffi/uniffi.toml`）。bindgen は `fusen-ffi` の bin（`uniffi-bindgen`）で、ホストで動く。
+- 同期のイベントは `#[uniffi::export(foreign)]` の `SyncListener`（Kotlin が実装）で知らせる。同期のスレッドを止めないよう、知らせる専用のスレッドから呼ぶ。
+- TLS（Android）: `rustls-platform-verifier` は JNI の初期化が要るので使わず、webpki-roots で検証する。
+  reqwest には `tls_backend_preconfigured` で rustls の設定を渡し、WebSocket は tokio-tungstenite の `rustls-tls-webpki-roots`（Android のときだけ有効）。
+  aws-lc-rs は NDK r30 でそのままビルドできたので ring に替えない。
+- 通信は Rust で行うので、Android の network security config（平文の HTTP の制限）は効かない。置いていない。
+- トークンは Android Keystore の AES-GCM の鍵で暗号化して SharedPreferences に置く。バックアップ・機種変更での移行はしない（鍵が移らず、付箋はサーバーから戻せるため）。
+- ログは logcat（タグ `fusen`）。`paranoid-android` を使う。
+- 試験: コンテナ内で fusen-server を 127.0.0.1:19191 で動かし、`adb reverse tcp:19191 tcp:19191` で実機から `http://127.0.0.1:19191` につなぐ
+  （ホストの podman のテスト用サーバーはコンテナから届かない）。Fold は画面が 2 つあるので、スクリーンショットは `screencap -d <ID>` で画面を指定する。
+- 実機の確認（2026-12-20、Pixel 11 Pro Fold）: Store を開き、試験用サーバーと同期して付箋の数を表示・WebSocket の通知で数が増えることを確認した。
+  再インストール後もデータと暗号化したトークンが残る。
+- 本番の URL（https://fusen.gskraft.com）には、自宅の Wi-Fi からは届かなかった（`Network is unreachable`）。
+  本番の DNS は AAAA（IPv6）だけで、端末の Wi-Fi に IPv6 の既定の経路がない（IPv4 の既定の経路と、同じ /64 の経路だけ）。TLS の手前で失敗しているので、webpki-roots での検証は未確認。
+
 
 ---
 

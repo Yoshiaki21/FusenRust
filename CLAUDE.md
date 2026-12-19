@@ -34,7 +34,8 @@
 ### 1. プロジェクト概要
 （何を作るソフトか、1〜3行で。決まり次第すぐ埋める）
 
-- 目的: 複数PC（CachyOS / Windows 11）間で文字・ファイルを共有するデスクトップ付箋アプリ。自宅サーバー経由で同期し、全履歴を保存
+- 目的: 複数PC（CachyOS / Windows 11）間で文字・ファイルを共有するデスクトップ付箋アプリ。自宅サーバー経由で同期し、全履歴を保存。Android 版（Pixel）も作成中
+- Android 版: 仕様は `docs/android-spec.md`（フェーズ A1〜F）。アプリ ID `com.gskraft.fusen`、アプリ名「FusenRust」（D-025）
 - 想定ユーザー: 作者本人（自宅の複数PC）
 - 作業指示: `FusenRust指示書.md`（ルール）、`docs/spec.md`（仕様）、`docs/phases.md`（フェーズ順）を必ず読む。実装中の判断は `docs/decisions.md`（D-001〜）
 - 仕様からの大きな変更: 付箋は layer-shell ではなく普通のウィンドウ＋KWin スクリプト（D-003。spec.md 5.5 を置き換え）
@@ -42,7 +43,7 @@
 ### 2. 技術スタック
 （決定した技術要素を都度追記。バージョンも明記）
 
-- 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / client / server / desktop）
+- 言語: Rust stable（開発 PC は 1.100。edition 2024）、Cargo ワークスペース（proto / core / client / ffi / server / desktop）
 - UI: `gpui-kit`（gpui + gpui-component）を git rev `48e53b1` に固定。gpui は gpui-kit が要求する `gpui-pre =0.3.12`（D-001）。編集時の色分けに `tree-sitter-markdown` を有効化
 - DB: SQLite（rusqlite 0.37、bundled。端末・サーバーとも）
 - core: uuid（v7）、chrono、sha2、mime_guess、thiserror、markdown 1.0.0（表示用の変換。TextView と同じパーサー）。テストは tempfile・futures-lite
@@ -51,6 +52,7 @@
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
 - desktop の Windows 固有: windows-sys 0.60（Win32 API。付箋ウィンドウ・単一インスタンス・自動起動）、tray-icon 0.26（トレイ。D-002, D-011）
 - その他: jxl-oxide（JXL）、image（PNG/JPEG/WebP/GIF）、quick-xml（Nextcloud の WebDAV の応答）、async-channel、dirs、tracing
+- Android: Kotlin 2.5.0（AGP 9.5.3 の組み込み）、Gradle 9.9.4、Compose BOM 2026.12.00・Material 3、compileSdk 37.2 / minSdk 31、UniFFI 0.33（proc-macro）・JNA 5.19.1、cargo-ndk、NDK r30。TLS は webpki-roots（D-025）。版の一覧は `android/gradle/libs.versions.toml`
 - 配備: podman（テスト、Quadlet）/ Docker（本番、Proxmox VE の専用 LXC 内。compose に fusen-server と Caddy 2 を入れる。D-017）
 
 ### 3. ディレクトリ構造 / Critical Paths（最重要）
@@ -94,6 +96,12 @@
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |
 | KDE: KWin スクリプト・D-Bus（単一インスタンス・位置の通知）・KGlobalAccel（付箋を隠すキー）・トレイ・自動起動・シグナル | `crates/fusen-desktop/src/platform/linux_kde.rs` |
 | Windows: 付箋ウィンドウの制御（サブクラス・層・DPI・クローク）・付箋を隠すキー（RegisterHotKey）・単一インスタンス・トレイ・自動起動 | `crates/fusen-desktop/src/platform/windows.rs` |
+| Android から使う API（UniFFI の窓口。Store・同期・接続の確認） | `crates/fusen-ffi/src/`（`core.rs` が `FusenCore`、`sync.rs` が `SyncListener`。生成先のパッケージは `uniffi.toml`） |
+| Android の TLS（webpki-roots）と User-Agent | `crates/fusen-client/src/tls.rs`, `lib.rs` の `set_user_agent` |
+| Android の Gradle（Rust のビルド `cargoNdk`・バインディング生成 `uniffiBindgen`・署名） | `android/app/build.gradle.kts`（版は `android/gradle/libs.versions.toml`） |
+| Android: FFI の呼び出し口（IO スレッド・同期の開始と停止・イベント） | `android/app/src/main/java/com/gskraft/fusen/data/FusenRepository.kt` |
+| Android: 設定（URL・Keystore で暗号化したトークン） | `android/app/src/main/java/com/gskraft/fusen/data/SettingsStore.kt` |
+| Android: 画面・ViewModel | `android/app/src/main/java/com/gskraft/fusen/ui/`（`MainScreen.kt`, `MainViewModel.kt`）、前面/背面での同期の開始と停止は `FusenApplication.kt` |
 | アプリのアイコン（Windows の ico・KDE の hicolor の PNG） | `icon/`（Windows は `crates/fusen-desktop/build.rs` で exe に埋め込む。Linux は `linux_kde.rs` が include_bytes して書き出し、管理画面用に `~/.local/share/applications/fusen-rust-manager.desktop` も書く。D-005） |
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
@@ -110,7 +118,8 @@
 - gpui の API は推測で書かず、上記ソースを確認してから書く（1.0 前で破壊的変更が多いため）
 - gpui は `gpui_kit::*` 経由で使い、直接依存に書かない（バージョンの二重指定を避けるため）
 - コメントは日本語。OS 依存は `cfg(target_os)` で分けて `platform/` に置く（`platform::imp` が OS ごとの実装を指す）
-- fusen-proto / fusen-core に gpui・OS 固有の依存を入れない（Android 版で UniFFI から使うため）
+- fusen-proto / fusen-core / fusen-client に gpui・OS 固有の UI の依存を入れない（Android 版で UniFFI から使うため）。UniFFI の属性は fusen-ffi にだけ書く
+- Android の Kotlin から FFI を呼ぶときは必ず `Dispatchers.IO`。SQLite・版・同期を Kotlin 側に持たない
 - 版は追記のみ。UPDATE は仮番号→確定番号の置き換え（`store.rs` の `confirm`）だけ。未同期の版は負の仮番号（D-004）
 - 同じ版の再送は op_id（UUIDv7）で冪等にする。版を後から指すときも番号ではなく op_id で覚える（番号は同期で変わる。D-004, D-010）
 - 貼ってある集合（付箋 ID だけ）は端末ごとにサーバーへ丸ごと送り、全端末で共有する。送信待ちの印は `set_placement` と完全削除が自動で立てる（D-024）
@@ -148,6 +157,12 @@ docker compose -f deploy/compose.yaml exec fusen-server fusen-server token creat
 cargo install --path crates/fusen-desktop --root ~/.local
 # デスクトップのデータを初期化（終了してから。設定も消すなら ~/.config/fusen-rust/settings.json も）
 fusen-desktop --quit && rm -rf ~/.local/share/fusen-rust/fusen.db* ~/.local/share/fusen-rust/blobs
+# Android（コンテナ内。android/ で実行。Rust の .so とバインディングも Gradle が作る）
+./gradlew lint test assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk && adb shell am start -n com.gskraft.fusen/.MainActivity
+adb exec-out screencap -d <画面ID> -p > shot.png     # Fold は画面が 2 つ（ID は dumpsys SurfaceFlinger --display-id）
+# Android の試験用サーバー（コンテナ内で起動し、実機の 127.0.0.1:19191 から届くようにする）
+adb reverse tcp:19191 tcp:19191
 # Caddyfile の確認
 podman run --rm -e FUSEN_DOMAIN=x.example -v ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro,Z docker.io/library/caddy:2 caddy validate --config /etc/caddy/Caddyfile
 # 管理画面をローカルで試す（設定したときだけ起動。http://127.0.0.1:19010）
@@ -170,6 +185,9 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - gpui は Linux / Windows で最後のウィンドウを閉じると終了するのが既定。トレイ常駐なので `app::init` で `QuitMode::Explicit` にしている（付箋がないときに管理画面を閉じても終了しない）
 - 同期は gpui の実行器ではなく専用スレッドの tokio で動く（reqwest / WebSocket が tokio を必要とするため。D-010）
 - 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server はユーザーの podman の `fusen-server` コンテナ（Quadlet、127.0.0.1:9090）。試験で同名のコンテナ（`fusen-server` / `fusen-caddy`）を起動・削除しない。試験用は別の名前・ポートで動かす
+- Android の開発はコンテナ（SDK・NDK・adb 入り）で行い、ホストに SDK を入れない。実機はワイヤレスデバッグ。コンテナからホストの podman のテスト用サーバー（127.0.0.1:9090）には届かないので、試験はコンテナ内のサーバー＋`adb reverse`
+- Android の通信は Rust（reqwest / tungstenite）なので、Android の network security config は効かない
+- 本番のドメインは AAAA（IPv6）だけ。端末の Wi-Fi に IPv6 の既定の経路がないと本番に届かない（D-025）
 - 試験でアプリを起動するときは `--profile` を使い、`~/.local/share/fusen-rust` 本体（ユーザーの実データ）は消さない
 - 付箋を隠すキー（D-022）: Windows は `RegisterHotKey`、KDE は KGlobalAccel の D-Bus に `NoAutoloading` で直接登録する（KWin の `registerShortcut` は KDE が覚えたキーが優先されて設定の変更が効かない）。KDE は終了時に `setInactive` でキーを放す
 - 編集中の付箋は、フォーカスが外れると保存して編集を終える。編集中に押すボタン・一覧はフォーカスを取らない div で作り、押下で `prevent_default` を呼ぶ（gpui-component の Button・PopupMenu はフォーカスを取る。D-023）
