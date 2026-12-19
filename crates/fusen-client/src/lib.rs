@@ -10,6 +10,9 @@
 //! 2. 本文中に表示する画像（PNG / JPEG / JXL）の実体はすぐ取得する。それ以外は開く・保存するときに取得する
 //! 3. WebSocket で `changed` を受けたら差分を取りに行く。付箋の変更でも同期する（[`SyncService::kick`]）
 //! 4. 切断されたら、間隔を 1 秒から 60 秒まで倍々に延ばしながら再接続する
+//! 5. 貼ってある集合（D-024）: 接続のたびに送り、全端末の集合を取得する。変わったら少しまとめてから送る。
+//!    `placed_changed` を受けたら全端末の集合を取り直す。集合の送受信に失敗しても接続は切らない
+//!    （集合の API がない古いサーバーでも版の同期は続けるため）
 
 pub mod http;
 
@@ -32,6 +35,8 @@ const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// 接続中に未送信の版が残っていないか確かめる間隔（変更の通知を取りこぼしたときの保険）
 const SAFETY_INTERVAL: Duration = Duration::from_secs(20);
+/// 貼ってある集合の変更を確かめて送る間隔（貼る・外すを続けて行ったときにまとめて送るため）
+const PLACED_INTERVAL: Duration = Duration::from_secs(2);
 
 /// 接続の状態
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +86,8 @@ pub enum SyncEvent {
     },
     /// 添付の実体を取得した（画像を描き直す）
     BlobsFetched,
+    /// 全端末の貼ってある集合の写しが変わった（D-024）
+    DevicesChanged,
 }
 
 /// 添付の取得の結果
@@ -255,21 +262,33 @@ impl Worker {
         if let Err(e) = self.sync_round(&transport).await {
             return SessionEnd::Disconnected(e);
         }
+        // 接続のたびに集合を送り、他の端末の集合を取り直す
+        let mut placed_ok = self.sync_placed(&transport, true, true).await;
         *backoff = BACKOFF_MIN;
         self.status(SyncState::Connected);
         tracing::info!("同期サーバーに接続しました: {}", cfg.base());
 
         let mut safety = tokio::time::interval(SAFETY_INTERVAL);
         safety.tick().await;
+        let mut placed_tick = tokio::time::interval(PLACED_INTERVAL);
+        placed_tick.tick().await;
         loop {
             tokio::select! {
                 msg = ws.next() => match msg {
                     Some(Ok(tungstenite::Message::Text(text))) => {
-                        if let Ok(WsMessage::Changed { server_seq }) = serde_json::from_str(&text)
-                            && server_seq > self.store.last_server_seq().unwrap_or(0)
-                            && let Err(e) = self.sync_round(&transport).await
-                        {
-                            return SessionEnd::Disconnected(e);
+                        match serde_json::from_str(&text) {
+                            Ok(WsMessage::Changed { server_seq })
+                                if server_seq > self.store.last_server_seq().unwrap_or(0) =>
+                            {
+                                if let Err(e) = self.sync_round(&transport).await {
+                                    return SessionEnd::Disconnected(e);
+                                }
+                            }
+                            Ok(WsMessage::PlacedChanged) => {
+                                placed_ok = self.sync_placed(&transport, false, true).await;
+                            }
+                            // 知らない種類の通知（新しい版のサーバー）は無視する
+                            _ => {}
                         }
                     }
                     Some(Ok(tungstenite::Message::Close(_))) | None => {
@@ -305,6 +324,15 @@ impl Worker {
                             return SessionEnd::Disconnected(e);
                         }
                         self.status(SyncState::Connected);
+                    }
+                    // 失敗していたら、ここで送り直す（短い間隔で失敗を繰り返さないように）
+                    if !placed_ok {
+                        placed_ok = self.sync_placed(&transport, false, true).await;
+                    }
+                }
+                _ = placed_tick.tick() => {
+                    if placed_ok && self.store.is_placed_dirty().unwrap_or(false) {
+                        placed_ok = self.sync_placed(&transport, false, false).await;
                     }
                 }
             }
@@ -363,6 +391,23 @@ impl Worker {
             let _ = self.events.try_send(SyncEvent::BlobsFetched);
         }
         Ok(())
+    }
+
+    /// 貼ってある集合を送り（変わっていれば。`force` なら必ず）、`fetch` なら全端末の集合を取り直す（D-024）。
+    /// 失敗しても接続は続ける（集合の API がない古いサーバーでも版の同期を止めないため）。成功したら true
+    async fn sync_placed(&self, transport: &HttpTransport, force: bool, fetch: bool) -> bool {
+        match fusen_core::sync::sync_placed(&self.store, transport, force, fetch).await {
+            Ok(report) => {
+                if report.devices_changed {
+                    let _ = self.events.try_send(SyncEvent::DevicesChanged);
+                }
+                true
+            }
+            Err(e) => {
+                tracing::warn!("貼ってある集合を送受信できません: {e}");
+                false
+            }
+        }
     }
 
     async fn fetch(&self, transport: &HttpTransport, attachment_id: Uuid) -> FetchResult {

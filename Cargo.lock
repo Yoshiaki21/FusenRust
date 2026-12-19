@@ -2056,11 +2056,14 @@ name = "fusen-client"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "axum",
  "fusen-core",
  "fusen-proto",
+ "fusen-server",
  "futures-util",
  "reqwest",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tokio-util",

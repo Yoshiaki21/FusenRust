@@ -89,7 +89,7 @@
 | 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |
 | スライドショウの状態・順番・表示（TextView の独自のブロック） | `crates/fusen-desktop/src/slideshow.rs`（D-021。命令の読み取りは core の `slideshow.rs`） |
 | スライドショウの Nextcloud（PROPFIND・プレビュー・キャッシュ・接続の確認。専用スレッドの tokio） | `crates/fusen-desktop/src/nextcloud.rs`（キャッシュは `<データ>/slideshow-cache/`。D-021） |
-| 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態。デスクトップと Android で共用） | `crates/fusen-client/src/lib.rs`（gpui への橋渡しは desktop の `app.rs`） |
+| 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態。デスクトップと Android で共用） | `crates/fusen-client/src/lib.rs`（gpui への橋渡しは desktop の `app.rs`。結合テストは `tests/service.rs`） |
 | サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-client/src/http.rs` |
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |
 | KDE: KWin スクリプト・D-Bus（単一インスタンス・位置の通知）・KGlobalAccel（付箋を隠すキー）・トレイ・自動起動・シグナル | `crates/fusen-desktop/src/platform/linux_kde.rs` |

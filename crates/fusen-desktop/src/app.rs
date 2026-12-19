@@ -188,6 +188,8 @@ fn on_sync_event(cx: &mut App, ev: SyncEvent) {
         SyncEvent::RemoteChanges { changed, new } => on_remote_changes(cx, changed, new),
         // 取得した画像を描き直す
         SyncEvent::BlobsFetched => cx.refresh_windows(),
+        // 端末の一覧（管理画面の設定）を描き直す（D-024）
+        SyncEvent::DevicesChanged => refresh_manager(cx),
     }
 }
 

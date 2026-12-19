@@ -1364,8 +1364,44 @@ impl ManagerWindow {
             .into_any_element()
     }
 
+    /// サーバーに登録されている端末と、それぞれに貼ってある付箋の数（D-024。表示だけ）
+    fn render_devices(&self, cx: &mut Context<Self>) -> Div {
+        let store = app::store(cx);
+        let devices = store.remote_devices().unwrap_or_default();
+        let unsent = store.is_placed_dirty().unwrap_or(false);
+        let muted = cx.theme().muted_foreground;
+        let mut list = v_flex().gap_1().text_sm();
+        if devices.is_empty() {
+            list = list.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("サーバーに接続すると表示します"),
+            );
+        }
+        for d in devices {
+            let mut line = format!("{}　貼ってある付箋 {} 枚", d.device_name, d.placed_count);
+            if d.is_self {
+                line.push_str("（この端末");
+                if unsent {
+                    line.push_str("・未送信あり");
+                }
+                line.push('）');
+            } else if d.placed_updated_at.is_none() {
+                // 古い版のアプリなど、集合を一度も送っていない端末
+                line.push_str("（貼ってある付箋の情報なし）");
+            }
+            list = list.child(div().child(line));
+        }
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().child("端末"))
+            .child(list)
+    }
+
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let hotkey = self.render_hotkey(cx);
+        let devices = self.render_devices(cx);
         let f = &self.form;
         let field = |label: &str, input: &Entity<InputState>, note: Option<&str>| {
             v_flex()
@@ -1398,6 +1434,7 @@ impl ManagerWindow {
                     ))
                     .child(field("トークン", &f.token, None))
                     .child(field("端末名", &f.device_name, None))
+                    .child(devices)
                     .child(div().font_weight(FontWeight::BOLD).child("表示"))
                     .child(field(
                         "フォント",
