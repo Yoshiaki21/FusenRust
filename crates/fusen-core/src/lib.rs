@@ -14,6 +14,7 @@ mod db;
 mod error;
 pub mod markdown;
 pub mod slideshow;
+pub mod snippet;
 mod store;
 pub mod sync;
 

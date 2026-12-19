@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use fusen_core::markdown::{self, SCHEME};
 use fusen_core::slideshow::SlideSource;
+use fusen_core::snippet::{self, Snippet};
 use fusen_core::{AttachmentMeta, NoteSnapshot, Placement};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -82,6 +83,10 @@ pub struct NoteWindow {
     title_input: Entity<InputState>,
     editing_title: bool,
     focus_handle: FocusHandle,
+    /// 編集中の「＋」メニュー（Markdown の挿入。D-023）を開いている
+    insert_menu_open: bool,
+    /// 「＋」メニューを外側の押下で閉じた時刻（同じ押下で「＋」が開き直さないように）
+    insert_menu_closed_at: Option<Instant>,
     /// 管理画面から一時的に前面に出した（フォーカスが外れたら元の層に戻す）
     temporarily_raised: bool,
     _subscriptions: Vec<Subscription>,
@@ -169,6 +174,8 @@ impl NoteWindow {
             editing_title: false,
             focus_handle: cx.focus_handle(),
             temporarily_raised: false,
+            insert_menu_open: false,
+            insert_menu_closed_at: None,
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -750,6 +757,7 @@ impl NoteWindow {
 
     /// 編集を終えて保存する（内容が変わっていなければ版を作らない）
     pub fn finish_editing(&mut self, cx: &mut Context<Self>) {
+        self.insert_menu_open = false;
         let Some(session) = self.editing.take() else {
             return;
         };
@@ -1276,8 +1284,120 @@ impl NoteWindow {
             })
             .child(no_drag(div()).child(pin))
             .child(self.render_title(n, cx))
+            .when(self.editing.is_some(), |d| {
+                d.child(self.render_insert_button(cx))
+            })
             .child(no_drag(div()).child(colors))
             .child(no_drag(div()).child(menu))
+    }
+
+    // ------------------------------------------------------------------
+    // 編集中の「＋」メニュー（D-023）
+    // ------------------------------------------------------------------
+    //
+    // 編集はフォーカスが外れると保存して終わるので、ボタンも一覧もフォーカスを取らない div で作る
+    // （gpui-component の Button・PopupMenu はフォーカスを取る）。押下では prevent_default で
+    // 付箋の外側の要素へのフォーカスの移動も止める。
+
+    /// バーの「＋」
+    fn render_insert_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("insert")
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(20.))
+            .rounded_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgba(0x0000001a)))
+            .when(self.insert_menu_open, |d| d.bg(rgba(0x0000001a)))
+            .child(Icon::from(Lucide::Plus).xsmall())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    // 開いている一覧の外側の押下として今閉じたばかりなら、開き直さない
+                    let just_closed = this
+                        .insert_menu_closed_at
+                        .take()
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+                    this.insert_menu_open = !this.insert_menu_open && !just_closed;
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// 「＋」を押すと出る一覧（付箋の右上、バーの下に重ねる）
+    fn render_insert_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = [
+            (Snippet::Checkbox, Lucide::SquareCheck, "チェックボックス"),
+            (Snippet::Bullet, Lucide::List, "箇条書き"),
+            (Snippet::Numbered, Lucide::ListOrdered, "番号付きリスト"),
+            (Snippet::Table, Lucide::Table, "表"),
+        ];
+        div()
+            .id("insert-menu")
+            .occlude()
+            .absolute()
+            .top(px(28.))
+            .right(px(36.))
+            .min_w(px(140.))
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgba(0x00000026))
+            .bg(rgb(0xffffff))
+            .shadow_md()
+            .text_xs()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.insert_menu_open {
+                    this.insert_menu_open = false;
+                    this.insert_menu_closed_at = Some(Instant::now());
+                    cx.notify();
+                }
+            }))
+            .children(items.into_iter().map(|(kind, icon, label)| {
+                div()
+                    .id(label)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(0x0000000f)))
+                    .child(Icon::from(icon).xsmall())
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            this.insert_snippet(kind, window, cx);
+                        }),
+                    )
+            }))
+    }
+
+    /// 編集中の本文のカーソルの位置に挿入する
+    fn insert_snippet(&mut self, kind: Snippet, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_menu_open = false;
+        if self.editing.is_none() {
+            return;
+        }
+        self.editor.update(cx, |state, cx| {
+            let text = state.value().to_string();
+            let edit = snippet::insert_snippet(&text, state.selected_range(), kind);
+            // 置き換える範囲を選んでから置き換える（元に戻す（Ctrl+Z）の 1 回分にまとまる）
+            state.set_selected_range(edit.range, cx);
+            state.replace(edit.text, window, cx);
+            state.set_selected_range(edit.selection, cx);
+            state.focus(window, cx);
+        });
+        cx.notify();
     }
 
     /// バーの中のタイトル。表示中はバーの一部（ドラッグで移動できる）、編集中は入力欄
@@ -1595,6 +1715,9 @@ impl Render for NoteWindow {
                 d.child(self.render_chips(cx))
             })
             .child(grip)
+            .when(editing && self.insert_menu_open, |d| {
+                d.child(self.render_insert_menu(cx))
+            })
             .into_any_element()
     }
 }
