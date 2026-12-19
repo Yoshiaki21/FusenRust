@@ -214,6 +214,9 @@ impl DisplayText {
 /// 段落の中のただの改行（ソフト改行）を、行末の `\`（段落の中の改行）に変えて、
 /// 書いたとおりに改行して表示されるようにする（D-019）。
 ///
+/// 文の行のすぐ下の `---` の行も、見出し（setext 見出し）ではなく区切り線として表示する
+/// （付箋では改行を書いたとおりに扱うので、`---` だけの行は区切り線として書いたもの）。
+///
 /// Markdown として解析し、文字の中の改行だけを変えるので、コードブロック・表・
 /// インラインのコード・HTML などは変えない。保存する本文は変えず、表示にだけ使う。
 /// 解析できないときは元のまま返す。
@@ -251,6 +254,7 @@ pub fn display_text(
     breaks.retain(|p| !replace.iter().any(|(r, _)| r.start <= *p && *p <= r.end));
     replaces.extend(breaks.into_iter().map(|p| (p..p, "\\".to_string())));
     collect_sized_images(&root, None, &image_width, &mut replaces);
+    collect_setext_rules(&root, content, &mut replaces);
     replaces.extend(replace.iter().cloned());
     if replaces.is_empty() {
         return unchanged();
@@ -340,6 +344,39 @@ fn escape_attr(s: &str) -> String {
 }
 
 /// 文字（`Node::Text`）の範囲にある改行の位置（CRLF は CR の位置）を集める。
+/// `-` で下線を引いた見出し（setext 見出し）の下線の行の前に空行を入れる指定を集める。
+///
+/// 空行を挟むと、上の行はただの段落に、`---` の行は区切り線になる。
+/// 引用やリストの中では、下線の行の前置き（`> ` や字下げ）を付けた空行を入れて、同じ入れ物の中に残す。
+fn collect_setext_rules(node: &Node, content: &str, out: &mut Vec<(Range<usize>, String)>) {
+    if let Node::Heading(h) = node {
+        let Some(pos) = &h.position else { return };
+        let Some(slice) = content.get(pos.start.offset..pos.end.offset) else {
+            return;
+        };
+        // 下線の行（見出しの最後の行）。ATX 見出し（`## 題`）は 1 行なので当たらない
+        let Some(nl) = slice.trim_end_matches(['\n', '\r']).rfind('\n') else {
+            return;
+        };
+        let line_start = pos.start.offset + nl + 1;
+        let line = &content[line_start..pos.end.offset];
+        let Some(dash) = line.find('-') else { return };
+        let underline = line[dash..].trim_end();
+        if underline.is_empty() || !underline.bytes().all(|b| b == b'-') {
+            return;
+        }
+        // 前置きの後ろの空白は空行に要らない
+        let prefix = line[..dash].trim_end();
+        out.push((line_start..line_start, format!("{prefix}\n")));
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_setext_rules(child, content, out);
+        }
+    }
+}
+
 fn collect_soft_breaks(node: &Node, content: &str, out: &mut Vec<usize>) {
     if let Node::Text(t) = node {
         let Some(pos) = &t.position else { return };
@@ -451,6 +488,32 @@ mod tests {
         assert_eq!(with_hard_breaks("**a\nb**").text, "**a\\\nb**");
         assert_eq!(with_hard_breaks("> a\n> b").text, "> a\\\n> b");
         assert_eq!(with_hard_breaks("- a\n  b").text, "- a\\\n  b");
+    }
+
+    #[test]
+    fn dash_line_under_text_is_rule() {
+        // 文の行のすぐ下の `---` は見出しではなく区切り線にする
+        let d = with_hard_breaks("上\n---\n下");
+        assert_eq!(d.text, "上\n\n---\n下");
+        let root = parse_mdast(&d.text).unwrap();
+        let kinds: Vec<_> = root
+            .children()
+            .unwrap()
+            .iter()
+            .map(|n| matches!(n, Node::ThematicBreak(_)))
+            .collect();
+        assert_eq!(kinds, [false, true, false]);
+        // 元の本文の位置に戻せる
+        assert_eq!(d.to_source(0..3), Some(0..3));
+        // 複数行の段落でも、改行は残して区切り線にする
+        assert_eq!(with_hard_breaks("a\nb\n---").text, "a\\\nb\n\n---");
+        // 引用・リストの中では同じ入れ物に残す
+        assert_eq!(with_hard_breaks("> a\n> ---").text, "> a\n>\n> ---");
+        assert_eq!(with_hard_breaks("- a\n  ---").text, "- a\n\n  ---");
+        // `===` の見出し・ATX の見出し・空行を挟んだ区切り線は変えない
+        assert_eq!(with_hard_breaks("a\n===").text, "a\n===");
+        assert_eq!(with_hard_breaks("## a").text, "## a");
+        assert_eq!(with_hard_breaks("a\n\n---").text, "a\n\n---");
         // 画像の前の改行も残す
         assert_eq!(
             with_hard_breaks("文\n![x](attachment://y)").text,
