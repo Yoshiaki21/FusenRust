@@ -53,6 +53,7 @@ impl ServerConfig {
     }
 }
 
+/// サーバーとの HTTP 通信（[`Transport`] の実装）
 pub struct HttpTransport {
     client: reqwest::Client,
     config: ServerConfig,
@@ -60,14 +61,25 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     pub fn new(config: ServerConfig) -> Result<Self> {
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             // 大きな添付の送受信があるので全体の時間制限は付けない。読み取りが止まったら打ち切る
             .read_timeout(Duration::from_secs(120))
-            .user_agent(concat!("fusen-desktop/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(terr)?;
+            .user_agent(crate::user_agent());
+        let client = crate::tls::configure(builder)?.build().map_err(terr)?;
         Ok(Self { client, config })
+    }
+
+    /// `GET /api/v1/healthz`（認証なし。サーバーに届くかの確認）
+    pub async fn healthz(&self) -> Result<()> {
+        let resp = self
+            .client
+            .get(format!("{}/healthz", self.config.api()))
+            .send()
+            .await
+            .map_err(terr)?;
+        check(resp).await?;
+        Ok(())
     }
 
     fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -77,8 +89,15 @@ impl HttpTransport {
     }
 }
 
-fn terr(e: impl std::fmt::Display) -> CoreError {
-    CoreError::Transport(e.to_string())
+/// 通信のエラー。原因（TLS の証明書の検証の失敗など）まで含める（reqwest の表示は「送れなかった」だけなので）
+fn terr(e: impl std::error::Error) -> CoreError {
+    let mut msg = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        msg.push_str(&format!(": {s}"));
+        source = s.source();
+    }
+    CoreError::Transport(msg)
 }
 
 /// 2xx 以外はエラーにする（本文の `{"error": ...}` をメッセージに含める）

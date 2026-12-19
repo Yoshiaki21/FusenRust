@@ -19,7 +19,15 @@ tokio = { version = "1", features = ["rt", "macros", "time", "fs", "sync", "net"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 reqwest = { version = "0.13", features = ["json", "stream"] }
+
+# デスクトップは OS の証明書ストア、Android は webpki-roots で検証する（src/tls.rs）
+[target.'cfg(not(target_os = "android"))'.dependencies]
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 fusen-server = { path = "../fusen-server" }

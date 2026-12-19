@@ -15,6 +15,7 @@
 //!    （集合の API がない古いサーバーでも版の同期は続けるため）
 
 pub mod http;
+mod tls;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +30,21 @@ use uuid::Uuid;
 
 use http::HttpTransport;
 pub use http::ServerConfig;
+
+/// HTTP の User-Agent（[`set_user_agent`] で変える。既定はデスクトップ版）
+static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// HTTP の User-Agent を設定する（Android 版など。最初の 1 回だけ有効）
+pub fn set_user_agent(ua: impl Into<String>) {
+    let _ = USER_AGENT.set(ua.into());
+}
+
+fn user_agent() -> String {
+    USER_AGENT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| concat!("fusen-desktop/", env!("CARGO_PKG_VERSION")).to_string())
+}
 
 /// 再接続の間隔の最小・最大
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -422,6 +438,16 @@ impl Worker {
         let _ = self.events.try_send(SyncEvent::BlobsFetched);
         Ok(path)
     }
+}
+
+/// 接続の確認（設定画面のボタン）。サーバーに届くか（TLS を含む）を確かめてから、トークンが使えるかを確かめる。
+/// 成功したらサーバーに登録されている端末の数を返す
+pub async fn check_connection(cfg: &ServerConfig) -> Result<usize, String> {
+    use fusen_core::sync::Transport as _;
+    let transport = HttpTransport::new(cfg.clone()).map_err(|e| e.to_string())?;
+    transport.healthz().await.map_err(|e| e.to_string())?;
+    let devices = transport.get_devices().await.map_err(|e| e.to_string())?;
+    Ok(devices.devices.len())
 }
 
 type WsStream =
