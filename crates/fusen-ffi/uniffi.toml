@@ -1,0 +1,3 @@
+# UniFFI の Kotlin バインディングの設定
+[bindings.kotlin]
+package_name = "com.gskraft.fusen.ffi"

@@ -1,0 +1,34 @@
+[package]
+name = "fusen-ffi"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Android から UniFFI で使う窓口。UniFFI の属性はこのクレートにだけ書く（core の API を FFI の都合で歪めないため）
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "fusen_ffi"
+
+[[bin]]
+# Kotlin のバインディングを作る（android/ の Gradle から呼ぶ）
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+fusen-core.workspace = true
+fusen-proto.workspace = true
+fusen-client.workspace = true
+uniffi = { version = "0.33", features = ["cli"] }
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+async-channel = "2.5.0"
+tokio = { version = "1", features = ["rt", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+
+# ログを logcat に出す
+[target.'cfg(target_os = "android")'.dependencies]
+paranoid-android = "0.2"
