@@ -19,6 +19,10 @@
 //! 拡大率の違うモニターに置き直すときは、先に位置だけ動かし（ここで `WM_DPICHANGED` が起きる）、
 //! 移動先の拡大率で大きさを決め直す。
 //!
+//! ## 付箋を一時的に隠す（D-022）
+//! グローバルなキーは `RegisterHotKey` で、メインスレッドのメッセージ専用ウィンドウ（[`run_later`] の受け口）に登録し、
+//! `WM_HOTKEY` をアプリへの命令にする。隠すのは `ShowWindow(SW_HIDE)`（位置はそのまま。フォーカスも外れる）。
+//!
 //! ## 単一インスタンスとアプリへの命令
 //! 名前付きミューテックスを作れたプロセスが 1 つ目。1 つ目は専用スレッドで隠しウィンドウとトレイを持ち、
 //! 2 つ目のプロセスは隠しウィンドウを探して `WM_COPYDATA` で引数を渡して終了する。
@@ -34,8 +38,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use async_channel::Sender;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HWND,
-    LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_HOTKEY_ALREADY_REGISTERED,
+    ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAK, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute, DwmSetWindowAttribute,
@@ -53,6 +57,9 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW,
@@ -63,12 +70,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOWPOS, WM_APP, WM_COPYDATA, WM_ENDSESSION,
-    WM_EXITSIZEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_QUERYENDSESSION, WM_SYSCOMMAND,
+    WM_EXITSIZEMOVE, WM_HOTKEY, WM_NCDESTROY, WM_NCHITTEST, WM_QUERYENDSESSION, WM_SYSCOMMAND,
     WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
     WS_OVERLAPPED,
 };
 
-use super::{AppEvent, Command, caption_prefix, note_id_from_caption};
+use super::{AppEvent, Command, caption_prefix, hide_menu_label, note_id_from_caption};
+use crate::hotkey::Hotkey;
 
 /// 位置とサイズ（x, y は物理ピクセル、幅・高さは論理ピクセル。モジュールの説明を参照）
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,8 +91,12 @@ pub struct Geometry {
 const COPYDATA_COMMAND: usize = 0x4655_5345; // "FUSE"
 /// 隠しウィンドウへの通知: トレイのツールチップを更新する
 const WM_APP_STATUS: u32 = WM_APP + 1;
+/// 隠しウィンドウへの通知: トレイの「付箋を隠す / 表示する」の文言を更新する
+const WM_APP_HIDE_LABEL: u32 = WM_APP + 3;
 /// 付箋ウィンドウのサブクラスの ID
 const NOTE_SUBCLASS_ID: usize = 1;
+/// 付箋を隠すキーの ID（`RegisterHotKey`）
+const HIDE_HOTKEY_ID: i32 = 1;
 /// 右下のサイズ変更つまみの大きさ（論理ピクセル。note_window.rs の grip と同じ）
 const GRIP_SIZE: f64 = 14.0;
 
@@ -94,6 +106,8 @@ static EVENTS: OnceLock<Sender<AppEvent>> = OnceLock::new();
 static PROFILE: OnceLock<Option<String>> = OnceLock::new();
 /// トレイのツールチップに出す同期の状態
 static TRAY_STATUS: Mutex<String> = Mutex::new(String::new());
+/// トレイのメニューの「付箋を隠す / 表示する」の文言
+static HIDE_LABEL: Mutex<String> = Mutex::new(String::new());
 /// 終了時の保存が終わったか（ログオフ時に、保存が終わるまで終了を待つため）
 static SHUTDOWN_DONE: AtomicBool = AtomicBool::new(false);
 
@@ -194,6 +208,14 @@ pub fn set_tray_status(handle: &PlatformHandle, status: &str) {
         *s = status.to_string();
     }
     unsafe { PostMessageW(handle.ipc_hwnd as HWND, WM_APP_STATUS, 0, 0) };
+}
+
+/// トレイのメニューの「付箋を隠す / 表示する」の文言を変える
+pub fn set_tray_hide_label(handle: &PlatformHandle, label: &str) {
+    if let Ok(mut s) = HIDE_LABEL.lock() {
+        *s = label.to_string();
+    }
+    unsafe { PostMessageW(handle.ipc_hwnd as HWND, WM_APP_HIDE_LABEL, 0, 0) };
 }
 
 /// 動いている 1 つ目のプロセスに命令を渡す
@@ -301,6 +323,8 @@ fn platform_thread(profile: Option<String>, ready: std::sync::mpsc::Sender<anyho
 thread_local! {
     /// トレイ（`TrayIcon` は Send ではないので、作ったスレッドに置く）
     static TRAY: RefCell<Option<tray_icon::TrayIcon>> = const { RefCell::new(None) };
+    /// トレイのメニューの「付箋を隠す / 表示する」（文言を後から変えるため）
+    static HIDE_ITEM: RefCell<Option<tray_icon::menu::MenuItem>> = const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn ipc_wndproc(
@@ -345,6 +369,15 @@ unsafe extern "system" fn ipc_wndproc(
                         format!("{}\n{status}", tray_title())
                     };
                     let _ = tray.set_tooltip(Some(tip));
+                }
+            });
+            0
+        }
+        WM_APP_HIDE_LABEL => {
+            let label = HIDE_LABEL.lock().map(|s| s.clone()).unwrap_or_default();
+            HIDE_ITEM.with(|i| {
+                if let Some(item) = i.borrow().as_ref() {
+                    item.set_text(label);
                 }
             });
             0
@@ -394,6 +427,11 @@ fn create_tray(_profile: Option<&str>) -> anyhow::Result<tray_icon::TrayIcon> {
         ids.push((item.id().clone(), c));
         menu.append(&item)?;
     }
+    // 付箋を隠す / 表示する（文言はアプリが今のキーと状態に合わせて変える。D-022）
+    let hide = MenuItem::new(hide_menu_label(false, ""), true, None);
+    ids.push((hide.id().clone(), Command::ToggleHidden));
+    menu.append(&hide)?;
+    HIDE_ITEM.with(|i| *i.borrow_mut() = Some(hide));
     menu.append(&PredefinedMenuItem::separator())?;
     let quit = MenuItem::new("終了", true, None);
     ids.push((quit.id().clone(), Command::Quit));
@@ -512,7 +550,67 @@ unsafe extern "system" fn main_runner_wndproc(
         }
         return 0;
     }
+    if msg == WM_HOTKEY && wparam == HIDE_HOTKEY_ID as usize {
+        send(AppEvent::Command(Command::ToggleHidden));
+        return 0;
+    }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+// ----------------------------------------------------------------------
+// 付箋を一時的に隠す（D-022）
+// ----------------------------------------------------------------------
+
+/// 付箋を隠すキーを登録し直す（`None` なら外す）。結果は [`AppEvent::HotkeyRegistered`] で知らせる。
+/// メインスレッドから呼ぶこと（キーはメインスレッドのメッセージ専用ウィンドウに結び付ける）
+pub fn set_hotkey(_profile: Option<&str>, hotkey: Option<Hotkey>) {
+    let hwnd = MAIN_RUNNER.with(|r| r.get()) as HWND;
+    // RegisterHotKey はウィンドウにメッセージを送らないので、gpui の更新処理の中から呼んでよい
+    unsafe { UnregisterHotKey(hwnd, HIDE_HOTKEY_ID) };
+    let Some(hk) = hotkey else {
+        send(AppEvent::HotkeyRegistered {
+            key: String::new(),
+            error: None,
+        });
+        return;
+    };
+    let (mods, vk) = hk.win32();
+    let ok = unsafe { RegisterHotKey(hwnd, HIDE_HOTKEY_ID, mods | MOD_NOREPEAT, vk) } != 0;
+    let error = (!ok).then(|| match unsafe { GetLastError() } {
+        ERROR_HOTKEY_ALREADY_REGISTERED => {
+            "このキーは他のアプリが使っています。別のキーにしてください".to_string()
+        }
+        e => format!("キーを登録できません（エラー {e}）"),
+    });
+    send(AppEvent::HotkeyRegistered {
+        key: hk.to_string(),
+        error,
+    });
+}
+
+/// 終了時にキーを放す（Windows はプロセスの終了で OS が放すので何もしない）
+pub fn release_hotkey(_profile: Option<&str>) {}
+
+/// 付箋ウィンドウを隠す / 表示する（位置・層はそのまま）
+pub fn set_notes_hidden(_profile: Option<&str>, captions: Vec<String>, hidden: bool) {
+    run_later(move || {
+        for caption in &captions {
+            let Some(hwnd) = find_note_window(caption) else {
+                continue;
+            };
+            unsafe {
+                ShowWindow(hwnd, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            if !hidden {
+                // 表示し直すと前に出ることがあるので、層を付け直す
+                match layer_of(hwnd) {
+                    Some(Layer::Bottom) => set_layer(hwnd, Layer::Bottom),
+                    Some(Layer::Top) => set_layer(hwnd, Layer::Top),
+                    _ => {}
+                }
+            }
+        }
+    });
 }
 
 // ----------------------------------------------------------------------

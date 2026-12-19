@@ -21,6 +21,8 @@ pub enum Command {
     NewNote,
     /// 全付箋を一時的に前面に出す / 元に戻す（`--show-all`）
     ShowAll,
+    /// 全付箋を一時的に隠す / 表示する（`--toggle-hidden`・グローバルなキー・トレイ。D-022）
+    ToggleHidden,
     /// 管理画面を開く（引数なしで 2 回目に起動したとき・トレイ）
     OpenManager,
     /// 終了する
@@ -35,6 +37,7 @@ impl Command {
             match a.as_str() {
                 "--new" => out.push(Command::NewNote),
                 "--show-all" => out.push(Command::ShowAll),
+                "--toggle-hidden" => out.push(Command::ToggleHidden),
                 "--manager" => out.push(Command::OpenManager),
                 "--quit" => out.push(Command::Quit),
                 _ => {}
@@ -47,6 +50,7 @@ impl Command {
         match self {
             Command::NewNote => "--new",
             Command::ShowAll => "--show-all",
+            Command::ToggleHidden => "--toggle-hidden",
             Command::OpenManager => "--manager",
             Command::Quit => "--quit",
         }
@@ -66,6 +70,25 @@ pub enum AppEvent {
         width: f64,
         height: f64,
     },
+    /// 付箋を隠すキーを OS に登録した結果（`key` は登録しようとしたキー。`error` があれば登録できなかった。D-022）
+    HotkeyRegistered {
+        key: String,
+        error: Option<String>,
+    },
+}
+
+/// トレイのメニューの「付箋を隠す / 表示する」の文言
+pub fn hide_menu_label(hidden: bool, key: &str) -> String {
+    let action = if hidden {
+        "付箋を表示する"
+    } else {
+        "付箋を隠す"
+    };
+    if key.is_empty() {
+        action.to_string()
+    } else {
+        format!("{action}（{key}）")
+    }
 }
 
 /// 付箋ウィンドウのタイトル（ウィンドウマネージャーで見分けるための印）の接頭辞。
@@ -103,6 +126,7 @@ mod tests {
         for c in [
             Command::NewNote,
             Command::ShowAll,
+            Command::ToggleHidden,
             Command::OpenManager,
             Command::Quit,
         ] {

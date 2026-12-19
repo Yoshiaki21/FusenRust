@@ -11,6 +11,12 @@
 //!   - 画面端へのドラッグによる最大化・タイル化を取り消し、離した位置に置き直す
 //!   - 移動・サイズ変更が終わったら、位置をアプリに D-Bus で知らせる（Wayland ではアプリが自分の位置を知れないため）
 //!
+//! ## 付箋を一時的に隠す（D-022）
+//! グローバルなキーは KGlobalAccel（`org.kde.kglobalaccel` の D-Bus）に直接登録し、
+//! 押されたことはシグナル `globalShortcutPressed` で受け取る（[`set_hotkey`]）。
+//! KWin スクリプトの `registerShortcut` は、KDE が一度覚えたキーを優先してアプリの設定の変更が効かないので使わない。
+//! 隠すのは KWin スクリプトでの最小化（[`set_notes_hidden`]）。
+//!
 //! ## 単一インスタンスとアプリへの命令
 //! D-Bus のセッションバスで名前（[`bus_name`]）を所有できたプロセスが 1 つ目。
 //! 2 つ目のプロセスは 1 つ目の `Command` メソッドを呼んで終了する。
@@ -24,7 +30,8 @@ use anyhow::Context as _;
 use async_channel::Sender;
 use ksni::blocking::TrayMethods as _;
 
-use super::{AppEvent, Command, caption_prefix, note_id_from_caption};
+use super::{AppEvent, Command, caption_prefix, hide_menu_label, note_id_from_caption};
+use crate::hotkey::Hotkey;
 
 /// D-Bus のオブジェクトのパスとインターフェース名
 const OBJECT_PATH: &str = "/io/github/yoshiaki21/FusenRust";
@@ -44,6 +51,9 @@ pub fn bus_name(profile: Option<&str>) -> String {
         None => INTERFACE.to_string(),
     }
 }
+
+/// OS からアプリへの通知の送り口（KGlobalAccel のスレッドから使う）
+static EVENTS: OnceLock<Sender<AppEvent>> = OnceLock::new();
 
 /// 位置とサイズ（論理座標）
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,10 +114,12 @@ pub fn start(
     if let Err(e) = install_manager_entry(profile) {
         tracing::warn!("管理画面の .desktop を書けません: {e:#}");
     }
+    let _ = EVENTS.set(tx.clone());
     let tray = match (FusenTray {
         tx: tx.clone(),
         profile: profile.map(str::to_string),
         status: String::new(),
+        hide_label: hide_menu_label(false, ""),
         icon: tray_pixmaps(),
     })
     .spawn()
@@ -132,6 +144,14 @@ pub fn set_tray_status(handle: &PlatformHandle, status: &str) {
     if let Some(tray) = &handle._tray {
         let status = status.to_string();
         tray.update(move |t| t.status = status);
+    }
+}
+
+/// トレイのメニューの「付箋を隠す / 表示する」の文言を変える
+pub fn set_tray_hide_label(handle: &PlatformHandle, label: &str) {
+    if let Some(tray) = &handle._tray {
+        let label = label.to_string();
+        tray.update(move |t| t.hide_label = label);
     }
 }
 
@@ -219,6 +239,8 @@ pub struct FusenTray {
     profile: Option<String>,
     /// 同期の状態（ツールチップに出す）
     status: String,
+    /// メニューの「付箋を隠す / 表示する（キー）」の文言
+    hide_label: String,
     /// トレイのアイコン（実行ファイルに含めた PNG から作る。インストールしたテーマに頼らない）
     icon: Vec<ksni::Icon>,
 }
@@ -269,10 +291,194 @@ impl ksni::Tray for FusenTray {
             item("新しい付箋", Command::NewNote),
             item("管理画面を開く", Command::OpenManager),
             item("全付箋を一時的に前面に出す / 戻す", Command::ShowAll),
+            item(&self.hide_label, Command::ToggleHidden),
             MenuItem::Separator,
             item("終了", Command::Quit),
         ]
     }
+}
+
+// ----------------------------------------------------------------------
+// 付箋を隠すキー（KGlobalAccel。D-022）
+// ----------------------------------------------------------------------
+
+const KGA_SERVICE: &str = "org.kde.kglobalaccel";
+const KGA_PATH: &str = "/kglobalaccel";
+const KGA_INTERFACE: &str = "org.kde.KGlobalAccel";
+/// キーが押されたときのシグナル（部品ごとのオブジェクトから出る）
+const KGA_COMPONENT_INTERFACE: &str = "org.kde.kglobalaccel.Component";
+/// KGlobalAccel の `SetShortcutFlag`: SetPresent（使用中にする）| NoAutoloading（KDE が覚えたキーより指定を優先する）
+const KGA_SET_PRESENT_NO_AUTOLOADING: u32 = 2 | 4;
+/// 付箋を隠す操作の名前（KDE のショートカットの設定に出る）
+const HIDE_ACTION: &str = "toggle-hidden";
+
+/// KGlobalAccel での部品の名前（プロファイルごとに分ける）
+fn kga_component(profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => format!("fusen-rust-{p}"),
+        None => "fusen-rust".into(),
+    }
+}
+
+/// KGlobalAccel の操作の ID（部品の名前・操作の名前・部品の表示名・操作の表示名）
+fn kga_action_id(profile: Option<&str>) -> Vec<String> {
+    let friendly = match profile {
+        Some(p) => format!("FusenRust ({p})"),
+        None => "FusenRust".into(),
+    };
+    vec![
+        kga_component(profile),
+        HIDE_ACTION.into(),
+        friendly,
+        "付箋を隠す / 表示する".into(),
+    ]
+}
+
+struct HotkeyJob {
+    profile: Option<String>,
+    hotkey: Option<Hotkey>,
+}
+
+/// KGlobalAccel への登録を 1 つずつ行うスレッドへの送り口。初めて使うときにキーの監視も始める
+fn hotkey_queue() -> &'static mpsc::Sender<HotkeyJob> {
+    static QUEUE: OnceLock<mpsc::Sender<HotkeyJob>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<HotkeyJob>();
+        std::thread::Builder::new()
+            .name("kglobalaccel".into())
+            .spawn(move || {
+                let conn = match zbus::blocking::Connection::session() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!("KGlobalAccel 用にセッションバスへ接続できません: {e}");
+                        return;
+                    }
+                };
+                let mut watching = false;
+                for job in rx {
+                    if !watching {
+                        watching = true;
+                        watch_hotkey(conn.clone(), kga_component(job.profile.as_deref()));
+                    }
+                    let key = job.hotkey.map(|h| h.to_string()).unwrap_or_default();
+                    let error = register_kga(&conn, job.profile.as_deref(), job.hotkey)
+                        .err()
+                        .map(|e| format!("{e:#}"));
+                    if let Some(tx) = EVENTS.get() {
+                        let _ = tx.send_blocking(AppEvent::HotkeyRegistered { key, error });
+                    }
+                }
+            })
+            .ok();
+        tx
+    })
+}
+
+/// 付箋を隠すキーを登録し直す（`None` なら外す）。結果は [`AppEvent::HotkeyRegistered`] で知らせる
+pub fn set_hotkey(profile: Option<&str>, hotkey: Option<Hotkey>) {
+    let _ = hotkey_queue().send(HotkeyJob {
+        profile: profile.map(str::to_string),
+        hotkey,
+    });
+}
+
+/// KGlobalAccel にキーを設定する。他のショートカットと重なって割り当てられなければエラー
+fn register_kga(
+    conn: &zbus::blocking::Connection,
+    profile: Option<&str>,
+    hotkey: Option<Hotkey>,
+) -> anyhow::Result<()> {
+    let action = kga_action_id(profile);
+    conn.call_method(
+        Some(KGA_SERVICE),
+        KGA_PATH,
+        Some(KGA_INTERFACE),
+        "doRegister",
+        &(&action,),
+    )
+    .context("KDE のショートカットに登録できません")?;
+    // QKeySequence は D-Bus では (ai)（4 つのキー。使わない分は 0）
+    let keys: Vec<(Vec<i32>,)> = hotkey
+        .map(|h| vec![(vec![h.qt(), 0, 0, 0],)])
+        .unwrap_or_default();
+    let reply = conn
+        .call_method(
+            Some(KGA_SERVICE),
+            KGA_PATH,
+            Some(KGA_INTERFACE),
+            "setShortcutKeys",
+            &(&action, &keys, KGA_SET_PRESENT_NO_AUTOLOADING),
+        )
+        .context("KDE のショートカットにキーを設定できません")?;
+    let got: Vec<(Vec<i32>,)> = reply
+        .body()
+        .deserialize()
+        .context("KDE のショートカットの応答が読めません")?;
+    if let Some(h) = hotkey {
+        let assigned = got.iter().any(|(k,)| k.first() == Some(&h.qt()));
+        anyhow::ensure!(
+            assigned,
+            "このキーは KDE の他のショートカットが使っています。別のキーにするか、KDE のシステム設定の「ショートカット」で空けてください"
+        );
+    }
+    Ok(())
+}
+
+/// キーが押されたことを受け取る（専用のスレッド）
+fn watch_hotkey(conn: zbus::blocking::Connection, component: String) {
+    let spawned = std::thread::Builder::new()
+        .name("kglobalaccel-watch".into())
+        .spawn(move || {
+            let rule = match zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(KGA_COMPONENT_INTERFACE)
+                .and_then(|b| b.member("globalShortcutPressed"))
+            {
+                Ok(b) => b.build(),
+                Err(e) => {
+                    tracing::error!("キーの監視の条件を作れません: {e}");
+                    return;
+                }
+            };
+            let iter = match zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None) {
+                Ok(i) => i,
+                Err(e) => {
+                    tracing::error!("キーを監視できません: {e}");
+                    return;
+                }
+            };
+            for msg in iter {
+                let Ok(msg) = msg else { continue };
+                // 引数: 部品の名前・操作の名前・時刻
+                let Ok((comp, action, _ts)) = msg.body().deserialize::<(String, String, i64)>()
+                else {
+                    continue;
+                };
+                if comp == component
+                    && action == HIDE_ACTION
+                    && let Some(tx) = EVENTS.get()
+                {
+                    let _ = tx.send_blocking(AppEvent::Command(Command::ToggleHidden));
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("キーを監視するスレッドを作れません: {e}");
+    }
+}
+
+/// 終了時にキーを放す（動いていないときに他のアプリからキーを奪わないため。終了前に確実に行うため、この場で実行する）
+pub fn release_hotkey(profile: Option<&str>) {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return;
+    };
+    let _ = conn.call_method(
+        Some(KGA_SERVICE),
+        KGA_PATH,
+        Some(KGA_INTERFACE),
+        "setInactive",
+        &(kga_action_id(profile),),
+    );
 }
 
 // ----------------------------------------------------------------------
@@ -421,6 +627,24 @@ for (const w of workspace.windowList()) {{
 }}
 "#,
         prefix = js_str(&caption_prefix(profile))
+    );
+    submit_oneshot(profile, source);
+}
+
+/// 付箋ウィンドウを隠す（最小化） / 表示する。位置・層はそのまま（D-022）
+pub fn set_notes_hidden(profile: Option<&str>, captions: Vec<String>, hidden: bool) {
+    if captions.is_empty() {
+        return;
+    }
+    let list = serde_json::to_string(&captions).unwrap_or_else(|_| "[]".into());
+    let source = format!(
+        r#"
+const captions = {list};
+for (const w of workspace.windowList()) {{
+    if (captions.indexOf(w.caption) < 0) continue;
+    w.minimized = {hidden};
+}}
+"#
     );
     submit_oneshot(profile, source);
 }
@@ -760,6 +984,23 @@ mod tests {
         assert!(s.contains("Exec=\"/home/u/.local/bin/fusen-desktop\" --manager\n"));
         assert!(s.contains("Icon=fusen-rust\n"));
         assert!(s.contains("NoDisplay=true\n"));
+    }
+
+    #[test]
+    fn kglobalaccel_ids() {
+        assert_eq!(
+            kga_action_id(None),
+            vec![
+                "fusen-rust".to_string(),
+                "toggle-hidden".into(),
+                "FusenRust".into(),
+                "付箋を隠す / 表示する".into()
+            ]
+        );
+        assert_eq!(kga_component(Some("t")), "fusen-rust-t");
+        // D-Bus の型: QList<QKeySequence> は a(ai)
+        use zbus::zvariant::Type as _;
+        assert_eq!(<Vec<(Vec<i32>,)>>::SIGNATURE.to_string(), "a(ai)");
     }
 
     #[test]

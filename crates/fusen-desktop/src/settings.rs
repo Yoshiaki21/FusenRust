@@ -41,6 +41,8 @@ pub struct Settings {
     pub nextcloud: NextcloudAccount,
     /// スライドショウの `nextcloud:別名` で使う Nextcloud のフォルダ（`path` は `/Photos/家族` の形。この端末だけ）
     pub nextcloud_folders: Vec<FolderAlias>,
+    /// 付箋を一時的に隠すキー（`Alt+Q` の形。空なら使わない。D-022）
+    pub hide_hotkey: String,
 }
 
 /// Nextcloud のアカウント（アプリパスワードで接続する。同期のトークンと同じく平文で保存）
@@ -85,6 +87,7 @@ impl Default for Settings {
             slideshow_folders: Vec::new(),
             nextcloud: NextcloudAccount::default(),
             nextcloud_folders: Vec::new(),
+            hide_hotkey: crate::hotkey::DEFAULT_HIDE_HOTKEY.to_string(),
         }
     }
 }
@@ -212,6 +215,7 @@ mod tests {
         assert_eq!(partial.font_family, "X");
         assert_eq!(partial.max_attachment_mb, 500);
         assert!(partial.slideshow_folders.is_empty());
+        assert_eq!(partial.hide_hotkey, "Alt+Q");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -136,6 +136,12 @@ pub struct ManagerWindow {
     form: SettingsForm,
     /// 一覧を「この端末に貼ってある付箋」だけに絞るか
     only_pasted: bool,
+    /// 付箋を隠すキーを記録している（D-022）
+    recording_hotkey: bool,
+    /// キーの記録中に押されたキーが使えなかった理由
+    hotkey_message: Option<String>,
+    /// キーの記録欄（キー入力を受け取るため）
+    hotkey_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,13 +197,22 @@ impl ManagerWindow {
             nc_browser: None,
         };
 
+        let hotkey_focus = cx.focus_handle();
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.refresh(cx);
                 }
             }),
-            cx.on_release(|_, cx| app::forget_manager(cx)),
+            // キーの記録欄からフォーカスが外れたら記録をやめる
+            cx.on_blur(&hotkey_focus, window, |this, _, cx| this.cancel_hotkey(cx)),
+            cx.on_release(|this, cx| {
+                // 記録中に閉じたら、外していたキーを登録し直す
+                if this.recording_hotkey {
+                    app::register_hotkey(cx);
+                }
+                app::forget_manager(cx);
+            }),
         ];
 
         let mut this = Self {
@@ -210,6 +225,9 @@ impl ManagerWindow {
             selected_rev: None,
             form,
             only_pasted: false,
+            recording_hotkey: false,
+            hotkey_message: None,
+            hotkey_focus,
             _subscriptions: subscriptions,
         };
         this.select(tab, note_id, cx);
@@ -269,6 +287,8 @@ impl ManagerWindow {
         }
         self.refresh(cx);
         cx.defer(move |cx| {
+            // 隠しているときは、隠すのをやめて全部を戻す（D-022）
+            app::set_notes_hidden(cx, false);
             app::open_note(cx, id, None);
             app::notes_changed(cx, id);
         });
@@ -405,6 +425,8 @@ impl ManagerWindow {
             slideshow_folders: folders.0,
             nextcloud: self.nextcloud_account(cx),
             nextcloud_folders: folders.1,
+            // キーは記録したときに保存済み（この「保存」では変えない）
+            hide_hotkey: app::settings(cx).hide_hotkey.clone(),
         };
 
         let fusen = cx.global::<app::FusenApp>();
@@ -430,6 +452,178 @@ impl ManagerWindow {
         app::reload_note_windows(cx);
         cx.refresh_windows();
         window.push_notification(Notification::success("設定を保存しました"), cx);
+    }
+
+    // ------------------------------------------------------------------
+    // 付箋を隠すキー（D-022）
+    // ------------------------------------------------------------------
+
+    /// キーの記録を始める（登録中のキーも押せるよう、登録を外しておく）
+    fn start_hotkey_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording_hotkey = true;
+        self.hotkey_message = None;
+        app::suspend_hotkey(cx);
+        self.hotkey_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// キーの記録をやめて、今のキーを登録し直す
+    fn cancel_hotkey(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.recording_hotkey) {
+            return;
+        }
+        self.hotkey_message = None;
+        app::register_hotkey(cx);
+        cx.notify();
+    }
+
+    /// 付箋を隠すキーを変えて、すぐに保存・登録する（空なら使わない）
+    fn change_hotkey(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording_hotkey = false;
+        self.hotkey_message = None;
+        match app::set_hide_hotkey(cx, key.clone()) {
+            Ok(()) => {
+                let msg = if key.is_empty() {
+                    "付箋を隠すキーを使わないようにしました".to_string()
+                } else {
+                    format!("付箋を隠すキーを {key} にしました")
+                };
+                window.push_notification(Notification::success(msg), cx);
+            }
+            Err(e) => window.push_notification(
+                Notification::error(format!("設定を保存できません: {e:#}")),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    /// キーの記録欄でキーが押された
+    fn on_hotkey_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.recording_hotkey {
+            return;
+        }
+        cx.stop_propagation();
+        let k = &ev.keystroke;
+        let m = k.modifiers;
+        // 修飾キーだけの押下は、組み合わせが決まるまで待つ
+        if matches!(
+            k.key.as_str(),
+            "alt" | "control" | "shift" | "platform" | "super" | "cmd" | "win" | "function" | "fn"
+        ) {
+            return;
+        }
+        if k.key == "escape" && !m.modified() {
+            self.cancel_hotkey(cx);
+            return;
+        }
+        match crate::hotkey::Hotkey::from_gpui(&k.key, m.control, m.alt, m.shift, m.platform) {
+            Ok(hk) => self.change_hotkey(hk.to_string(), window, cx),
+            Err(e) => {
+                self.hotkey_message = Some(e);
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_hotkey(&self, cx: &mut Context<Self>) -> AnyElement {
+        let status = app::hotkey_status(cx);
+        let muted = cx.theme().muted_foreground;
+        let current: AnyElement = if self.recording_hotkey {
+            div()
+                .id("hotkey-recorder")
+                .track_focus(&self.hotkey_focus)
+                .on_key_down(cx.listener(Self::on_hotkey_key))
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .border_2()
+                .border_color(cx.theme().ring)
+                .child("割り当てるキーを押してください（Esc で取り消し）")
+                .when_some(self.hotkey_message.clone(), |d, m| {
+                    d.child(div().text_xs().text_color(cx.theme().danger).child(m))
+                })
+                .into_any_element()
+        } else {
+            let label = if status.key.is_empty() {
+                "使わない".to_string()
+            } else {
+                status.key.clone()
+            };
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(cx.theme().muted)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(match &status.error {
+                    Some(e) => div()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(e.clone()),
+                    None if status.key.is_empty() => div(),
+                    None => div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(if app::notes_hidden(cx) {
+                            "登録済み（いまは付箋を隠しています）"
+                        } else {
+                            "登録済み"
+                        }),
+                })
+                .into_any_element()
+        };
+        let default_key = crate::hotkey::DEFAULT_HIDE_HOTKEY;
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().child("付箋を一時的に隠すキー"))
+            .child(current)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(if self.recording_hotkey {
+                        Button::new("hotkey-cancel")
+                            .small()
+                            .label("取り消し")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_hotkey(cx)))
+                    } else {
+                        Button::new("hotkey-record")
+                            .small()
+                            .label("キーを記録")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_hotkey_recording(window, cx)
+                            }))
+                    })
+                    .child(
+                        Button::new("hotkey-default")
+                            .small()
+                            .ghost()
+                            .label(format!("既定（{default_key}）に戻す"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.change_hotkey(default_key.to_string(), window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("hotkey-off")
+                            .small()
+                            .ghost()
+                            .label("使わない")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.change_hotkey(String::new(), window, cx)
+                            })),
+                    ),
+            )
+            .child(div().text_xs().text_color(muted).child(
+                "押すと付箋を全部隠し、もう一度押すと同じ場所に戻します（管理画面は隠しません）。\
+                 トレイのメニューからも切り替えられます。キーは記録するとすぐに保存され、この画面を開いたまま試せます",
+            ))
+            .into_any_element()
     }
 
     /// 入力欄の Nextcloud のアカウント（保存前のものを含む）
@@ -1171,6 +1365,7 @@ impl ManagerWindow {
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let hotkey = self.render_hotkey(cx);
         let f = &self.form;
         let field = |label: &str, input: &Entity<InputState>, note: Option<&str>| {
             v_flex()
@@ -1209,6 +1404,7 @@ impl ManagerWindow {
                         &f.font_family,
                         Some("既定: Noto Sans CJK JP"),
                     ))
+                    .child(hotkey)
                     .child(div().font_weight(FontWeight::BOLD).child("添付"))
                     .child(field("1 ファイルの上限（MB）", &f.max_attachment_mb, None))
                     .child(

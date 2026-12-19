@@ -65,6 +65,7 @@
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
 | `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020） | `crates/fusen-core/src/markdown.rs` |
 | スライドショウの命令の読み取り・添付のワイルドカード・名前の自然順 | `crates/fusen-core/src/slideshow.rs`（D-021） |
+| 編集中の「＋」メニューで挿入する文字の組み立て（チェックボックス・箇条書き・番号付きリスト・表） | `crates/fusen-core/src/snippet.rs`（D-023。メニューは `note_window.rs`） |
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |
@@ -82,6 +83,7 @@
 | 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める） | `crates/fusen-desktop/src/note_window.rs` |
 | 管理画面（一覧・ごみ箱と完全削除・履歴・フォルダ（スライドショウの別名・Nextcloud のフォルダの選択）・設定（Nextcloud のアカウントを含む）・同期状態） | `crates/fusen-desktop/src/manager.rs` |
 | 設定・保存場所・既定サイズ・プロファイル・スライドショウのフォルダの別名（ローカル・Nextcloud）と Nextcloud のアカウント | `crates/fusen-desktop/src/settings.rs` |
+| 付箋を一時的に隠すキー（`Alt+Q` の形の読み書き・Win32 / Qt のキーコード） | `crates/fusen-desktop/src/hotkey.rs`（D-022。登録は `platform/` の `set_hotkey`、隠す状態は `app.rs` の `set_notes_hidden`） |
 | 付箋の表示色 | `crates/fusen-desktop/src/palette.rs` |
 | 画像のデコードとキャッシュ（EXIF の向き・縮小デコード） | `crates/fusen-desktop/src/images.rs` |
 | スライドショウの状態・順番・表示（TextView の独自のブロック） | `crates/fusen-desktop/src/slideshow.rs`（D-021。命令の読み取りは core の `slideshow.rs`） |
@@ -89,8 +91,8 @@
 | 同期サービス（専用スレッドの tokio・WebSocket・再接続・状態） | `crates/fusen-desktop/src/sync/mod.rs` |
 | サーバーとの HTTP 通信（Transport の実装・URL の正規化） | `crates/fusen-desktop/src/sync/http.rs` |
 | OS 依存の共通型（命令・通知・付箋のタイトル） | `crates/fusen-desktop/src/platform/mod.rs` |
-| KDE: KWin スクリプト・D-Bus（単一インスタンス・位置の通知）・トレイ・自動起動・シグナル | `crates/fusen-desktop/src/platform/linux_kde.rs` |
-| Windows: 付箋ウィンドウの制御（サブクラス・層・DPI・クローク）・単一インスタンス・トレイ・自動起動 | `crates/fusen-desktop/src/platform/windows.rs` |
+| KDE: KWin スクリプト・D-Bus（単一インスタンス・位置の通知）・KGlobalAccel（付箋を隠すキー）・トレイ・自動起動・シグナル | `crates/fusen-desktop/src/platform/linux_kde.rs` |
+| Windows: 付箋ウィンドウの制御（サブクラス・層・DPI・クローク）・付箋を隠すキー（RegisterHotKey）・単一インスタンス・トレイ・自動起動 | `crates/fusen-desktop/src/platform/windows.rs` |
 | アプリのアイコン（Windows の ico・KDE の hicolor の PNG） | `icon/`（Windows は `crates/fusen-desktop/build.rs` で exe に埋め込む。Linux は `linux_kde.rs` が include_bytes して書き出し、管理画面用に `~/.local/share/applications/fusen-rust-manager.desktop` も書く。D-005） |
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
@@ -166,6 +168,8 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - 同期は gpui の実行器ではなく専用スレッドの tokio で動く（reqwest / WebSocket が tokio を必要とするため。D-010）
 - 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server はユーザーの podman の `fusen-server` コンテナ（Quadlet、127.0.0.1:9090）。試験で同名のコンテナ（`fusen-server` / `fusen-caddy`）を起動・削除しない。試験用は別の名前・ポートで動かす
 - 試験でアプリを起動するときは `--profile` を使い、`~/.local/share/fusen-rust` 本体（ユーザーの実データ）は消さない
+- 付箋を隠すキー（D-022）: Windows は `RegisterHotKey`、KDE は KGlobalAccel の D-Bus に `NoAutoloading` で直接登録する（KWin の `registerShortcut` は KDE が覚えたキーが優先されて設定の変更が効かない）。KDE は終了時に `setInactive` でキーを放す
+- 編集中の付箋は、フォーカスが外れると保存して編集を終える。編集中に押すボタン・一覧はフォーカスを取らない div で作り、押下で `prevent_default` を呼ぶ（gpui-component の Button・PopupMenu はフォーカスを取る。D-023）
 - Windows: gpui の更新処理の中から ShowWindow / SetWindowPos を呼ぶとメッセージが捨てられる。付箋ウィンドウの操作は `platform/windows.rs` の `run_later` を通す（D-011）
 - Windows: gpui は `start_window_move` / `start_window_resize` が未実装。バーは `window_control_area(Drag)`、右下のつまみはサブクラスの `WM_NCHITTEST`（D-011）
 - Windows: PowerShell 5.1 用の .ps1 に日本語を書くときは UTF-8（BOM 付き）で保存する（BOM なしだと壊れて読まれる）

@@ -4,6 +4,7 @@
 //!   fusen-desktop               起動（起動済みなら管理画面を開く）
 //!   fusen-desktop --new         新しい付箋を作る
 //!   fusen-desktop --show-all    全付箋を一時的に前面に出す / 戻す
+//!   fusen-desktop --toggle-hidden  全付箋を一時的に隠す / 表示する（D-022）
 //!   fusen-desktop --manager     管理画面を開く
 //!   fusen-desktop --quit        終了する
 //!   fusen-desktop --profile X   別の設定・データで起動する（同じ PC で同期を試すため）
@@ -14,6 +15,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod hotkey;
 mod images;
 mod manager;
 mod nextcloud;

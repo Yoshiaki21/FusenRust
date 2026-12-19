@@ -55,6 +55,19 @@ pub struct FusenApp {
     sync_status: SyncStatus,
     /// スライドショウの Nextcloud の通信（D-021）
     nextcloud: NextcloudService,
+    /// 付箋を一時的に隠している（D-022。保存しない）
+    notes_hidden: bool,
+    /// 付箋を隠すキーの登録の結果
+    hotkey: HotkeyStatus,
+}
+
+/// 付箋を隠すキーの登録の結果（管理画面に出す）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HotkeyStatus {
+    /// 登録しようとしたキー（空なら使っていない）
+    pub key: String,
+    /// 登録できなかった理由
+    pub error: Option<String>,
 }
 
 impl Global for FusenApp {}
@@ -96,13 +109,17 @@ pub fn init(cx: &mut App, store: Arc<Store>, paths: AppPaths, settings: Settings
         show_all_active: false,
         awaiting_map: HashSet::new(),
         created_here: HashSet::new(),
+        notes_hidden: false,
+        hotkey: HotkeyStatus::default(),
     });
     imp::install_window_control(profile(cx).as_deref());
+    register_hotkey(cx);
 
-    // 終了時: 編集中の付箋を保存し、KWin の常駐スクリプトを解除する
+    // 終了時: 編集中の付箋を保存し、KWin の常駐スクリプトを解除し、付箋を隠すキーを放す
     cx.on_app_quit(|cx| {
         save_all_editing(cx);
         cx.global::<FusenApp>().sync.shutdown();
+        imp::release_hotkey(profile(cx).as_deref());
         imp::uninstall_window_control(profile(cx).as_deref());
         async {}
     })
@@ -348,6 +365,8 @@ pub fn open_note(cx: &mut App, note_id: Uuid, draft: Option<String>) {
 
 /// 新しい付箋を作って、編集状態で開く
 pub fn new_note(cx: &mut App) {
+    // 隠しているときは、隠すのをやめて全部を戻す（D-022）
+    set_notes_hidden(cx, false);
     let store = store(cx);
     if let Some(r) = log_err(store.create_note("", fusen_core::color::DEFAULT)) {
         // 新しく作った付箋は他のウィンドウに埋もれないよう最前面で表示する
@@ -445,6 +464,8 @@ pub fn notes_changed(cx: &mut App, note_id: Uuid) {
 
 /// 付箋をデスクトップに表示して前面に出す（管理画面の一覧から選んだとき）
 pub fn show_note(cx: &mut App, note_id: Uuid) {
+    // 隠しているときは、隠すのをやめて全部を戻す（D-022）
+    set_notes_hidden(cx, false);
     if cx.global::<FusenApp>().notes.contains_key(&note_id) {
         activate_note(cx, note_id);
         return;
@@ -518,6 +539,112 @@ pub fn toggle_show_all(cx: &mut App) {
     }
 }
 
+// ----------------------------------------------------------------------
+// 付箋を一時的に隠す（D-022）
+// ----------------------------------------------------------------------
+
+/// 付箋を隠している / 表示している を切り替える（キー・トレイ・`--toggle-hidden`）
+pub fn toggle_notes_hidden(cx: &mut App) {
+    let hidden = !cx.global::<FusenApp>().notes_hidden;
+    set_notes_hidden(cx, hidden);
+}
+
+/// 開いている付箋を全部隠す / 隠したときの位置のまま表示する。管理画面は隠さない
+pub fn set_notes_hidden(cx: &mut App, hidden: bool) {
+    if cx.global::<FusenApp>().notes_hidden == hidden {
+        return;
+    }
+    cx.global_mut::<FusenApp>().notes_hidden = hidden;
+    let profile = profile(cx);
+    let captions: Vec<String> = cx
+        .global::<FusenApp>()
+        .notes
+        .keys()
+        .map(|id| platform::note_caption(profile.as_deref(), *id))
+        .collect();
+    tracing::info!(
+        "付箋を{}（{} 枚）",
+        if hidden {
+            "隠します"
+        } else {
+            "表示します"
+        },
+        captions.len()
+    );
+    imp::set_notes_hidden(profile.as_deref(), captions, hidden);
+    update_tray_hide_label(cx);
+    refresh_manager(cx);
+}
+
+/// 付箋を隠しているか
+pub fn notes_hidden(cx: &App) -> bool {
+    cx.global::<FusenApp>().notes_hidden
+}
+
+/// 付箋を隠すキーの登録の結果
+pub fn hotkey_status(cx: &App) -> HotkeyStatus {
+    cx.global::<FusenApp>().hotkey.clone()
+}
+
+/// 設定のキーを OS に登録し直す（空なら外す）
+pub fn register_hotkey(cx: &mut App) {
+    let key = settings(cx).hide_hotkey.trim().to_string();
+    let hotkey = if key.is_empty() {
+        None
+    } else {
+        match crate::hotkey::Hotkey::parse(&key) {
+            Ok(hk) => Some(hk),
+            Err(e) => {
+                tracing::warn!("付箋を隠すキー「{key}」が読めません: {e}");
+                on_hotkey_registered(cx, key, Some(e));
+                imp::set_hotkey(profile(cx).as_deref(), None);
+                return;
+            }
+        }
+    };
+    imp::set_hotkey(profile(cx).as_deref(), hotkey);
+}
+
+/// キーの登録を一時的に外す（管理画面でキーを記録している間。登録中のキーも記録できるように）
+pub fn suspend_hotkey(cx: &mut App) {
+    imp::set_hotkey(profile(cx).as_deref(), None);
+}
+
+/// 付箋を隠すキーを変えて、設定に保存して登録する（空なら使わない）
+pub fn set_hide_hotkey(cx: &mut App, key: String) -> anyhow::Result<()> {
+    let app = cx.global_mut::<FusenApp>();
+    app.settings.hide_hotkey = key;
+    let result = app.settings.save(&app.paths.settings_file);
+    register_hotkey(cx);
+    result
+}
+
+fn on_hotkey_registered(cx: &mut App, key: String, error: Option<String>) {
+    match &error {
+        Some(e) => tracing::warn!("付箋を隠すキー「{key}」を登録できません: {e}"),
+        None if !key.is_empty() => tracing::info!("付箋を隠すキー: {key}"),
+        None => {}
+    }
+    cx.global_mut::<FusenApp>().hotkey = HotkeyStatus { key, error };
+    update_tray_hide_label(cx);
+    refresh_manager(cx);
+}
+
+/// トレイのメニューの「付箋を隠す / 表示する（キー）」を今の状態に合わせる
+fn update_tray_hide_label(cx: &App) {
+    let app = cx.global::<FusenApp>();
+    // 登録できていないキーは書かない（押しても効かないので）
+    let key = if app.hotkey.error.is_none() {
+        app.hotkey.key.as_str()
+    } else {
+        ""
+    };
+    let label = platform::hide_menu_label(app.notes_hidden, key);
+    if let Some(p) = cx.try_global::<PlatformGlobal>() {
+        imp::set_tray_hide_label(&p.0, &label);
+    }
+}
+
 /// 編集中の付箋をすべて保存する（終了時）
 fn save_all_editing(cx: &mut App) {
     let views: Vec<Entity<NoteWindow>> = cx
@@ -543,6 +670,7 @@ pub fn handle_event(cx: &mut App, event: AppEvent) {
             width,
             height,
         } => on_window_geometry(cx, note_id, monitor, x, y, width, height),
+        AppEvent::HotkeyRegistered { key, error } => on_hotkey_registered(cx, key, error),
     }
 }
 
@@ -551,6 +679,7 @@ pub fn handle_command(cx: &mut App, c: Command) {
     match c {
         Command::NewNote => new_note(cx),
         Command::ShowAll => toggle_show_all(cx),
+        Command::ToggleHidden => toggle_notes_hidden(cx),
         Command::OpenManager => open_manager(cx, None, None),
         Command::Quit => cx.quit(),
     }
@@ -673,6 +802,10 @@ fn apply_window_geometry(
         }
         if view.read(cx).is_temporarily_raised() {
             imp::activate_note_window(profile(cx).as_deref(), &caption);
+        }
+        // 隠している間に開いた付箋（同期で貼り直したもの）は隠したままにする（D-022）
+        if cx.global::<FusenApp>().notes_hidden {
+            imp::set_notes_hidden(profile(cx).as_deref(), vec![caption.clone()], true);
         }
         match (saved.is_some(), geometry) {
             // 保存済みの位置に動かしたので、今回の（ウィンドウマネージャーが決めた）位置は保存しない
