@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,6 +38,9 @@ fun NoteGrid(
     grid: Boolean,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(12.dp),
+    selected: Set<String> = emptySet(),
+    onClick: ((NoteSummary) -> Unit)? = null,
+    onLongClick: ((NoteSummary) -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier) {
         val columns = when {
@@ -45,8 +49,14 @@ fun NoteGrid(
             maxWidth < 840.dp -> 3
             else -> 4
         }
+        val state = rememberLazyStaggeredGridState()
+        // 一番上を見ているときに上へ付箋が増えたら（ピン留め・新しい付箋）、一番上に留まる
+        if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) {
+            state.requestScrollToItem(0)
+        }
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Fixed(columns),
+            state = state,
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalItemSpacing = 8.dp,
@@ -58,7 +68,14 @@ fun NoteGrid(
                     }
                 }
                 items(section.notes, key = { it.id }) { note ->
-                    NoteCard(note, badges, maxLines = if (grid) 8 else 4)
+                    NoteCard(
+                        note,
+                        badges,
+                        maxLines = if (grid) 8 else 4,
+                        selected = note.id in selected,
+                        onClick = onClick?.let { { it(note) } },
+                        onLongClick = onLongClick?.let { { it(note) } },
+                    )
                 }
             }
         }

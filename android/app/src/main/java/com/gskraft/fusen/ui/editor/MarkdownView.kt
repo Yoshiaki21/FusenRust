@@ -1,0 +1,193 @@
+package com.gskraft.fusen.ui.editor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.gskraft.fusen.R
+import com.gskraft.fusen.ffi.MdBlock
+import com.gskraft.fusen.ffi.MdMarker
+import com.gskraft.fusen.ffi.MdSpan
+
+/**
+ * 本文の整形表示（core の doc.rs が作ったブロックを並べる。D-027）。
+ * チェックボックスを押すと [onToggleTask]（元の本文での `[ ]` の位置）を呼ぶ
+ */
+@Composable
+fun MarkdownView(
+    blocks: List<MdBlock>,
+    fg: Color,
+    onToggleTask: (start: ULong, end: ULong, checked: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val body = MaterialTheme.typography.bodyLarge.copy(color = fg)
+    val link = MaterialTheme.colorScheme.primary
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { b ->
+            when (b) {
+                is MdBlock.Heading -> Text(
+                    spansText(b.spans, link),
+                    style = when (b.level.toInt()) {
+                        1 -> MaterialTheme.typography.headlineSmall
+                        2 -> MaterialTheme.typography.titleLarge
+                        else -> MaterialTheme.typography.titleMedium
+                    }.copy(color = fg, fontWeight = FontWeight.Bold),
+                )
+                is MdBlock.Paragraph -> Text(spansText(b.spans, link), style = body)
+                is MdBlock.Item -> ListItem(b, body, fg, link, onToggleTask)
+                is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Spacer(
+                        Modifier.width(3.dp).fillMaxHeight().background(fg.copy(alpha = 0.4f)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(spansText(b.spans, link), style = body.copy(color = fg.copy(alpha = 0.8f)))
+                }
+                is MdBlock.Code -> Text(
+                    b.text,
+                    style = body.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(fg.copy(alpha = 0.08f))
+                        .horizontalScroll(rememberScrollState())
+                        .padding(8.dp),
+                )
+                is MdBlock.Table -> Table(b.rows, body, fg, link)
+                MdBlock.Rule -> HorizontalDivider(color = fg.copy(alpha = 0.35f))
+                // 画像の表示は Phase E。今は説明の文字を出す
+                is MdBlock.Image -> Text(
+                    "🖼 ${b.alt.ifEmpty { "画像" }}",
+                    style = body.copy(color = fg.copy(alpha = 0.7f)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListItem(
+    b: MdBlock.Item,
+    body: TextStyle,
+    fg: Color,
+    link: Color,
+    onToggleTask: (ULong, ULong, Boolean) -> Unit,
+) {
+    Row(Modifier.padding(start = (b.depth.toInt() * 20).dp), verticalAlignment = Alignment.Top) {
+        when (val m = b.marker) {
+            MdMarker.Bullet -> Text("•", style = body, modifier = Modifier.width(20.dp))
+            is MdMarker.Number -> Text("${m.n}.", style = body, modifier = Modifier.widthIn(min = 20.dp))
+            is MdMarker.Task -> {
+                val start = m.markerStart
+                val end = m.markerEnd
+                Icon(
+                    painterResource(if (m.checked) R.drawable.ic_check_box else R.drawable.ic_check_box_outline_blank),
+                    contentDescription = if (m.checked) "済み" else "未完了",
+                    tint = fg.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .padding(top = 1.dp, end = 6.dp)
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = start != null && end != null) {
+                            if (start != null && end != null) onToggleTask(start, end, !m.checked)
+                        },
+                )
+            }
+        }
+        val checked = (b.marker as? MdMarker.Task)?.checked == true
+        Text(
+            spansText(b.spans, link),
+            style = if (checked) {
+                body.copy(color = fg.copy(alpha = 0.6f), textDecoration = TextDecoration.LineThrough)
+            } else {
+                body
+            },
+        )
+    }
+}
+
+@Composable
+private fun Table(rows: List<List<List<MdSpan>>>, body: TextStyle, fg: Color, link: Color) {
+    val border = fg.copy(alpha = 0.35f)
+    Column(
+        Modifier
+            .horizontalScroll(rememberScrollState())
+            .border(1.dp, border, RoundedCornerShape(4.dp)),
+    ) {
+        rows.forEachIndexed { i, row ->
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                row.forEach { cell ->
+                    Text(
+                        spansText(cell, link),
+                        style = if (i == 0) body.copy(fontWeight = FontWeight.Bold) else body,
+                        modifier = Modifier
+                            .widthIn(min = 64.dp, max = 240.dp)
+                            .border(0.5.dp, border)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 飾り付きの文字の列を AnnotatedString にする（リンクはタップで開く） */
+fun spansText(spans: List<MdSpan>, linkColor: Color): AnnotatedString = buildAnnotatedString {
+    spans.forEach { s ->
+        val style = SpanStyle(
+            fontWeight = if (s.bold) FontWeight.Bold else null,
+            fontStyle = if (s.italic) FontStyle.Italic else null,
+            textDecoration = if (s.strike) TextDecoration.LineThrough else null,
+            fontFamily = if (s.code) FontFamily.Monospace else null,
+            background = if (s.code) Color(0x22808080) else Color.Unspecified,
+        )
+        val url = s.link
+        if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+            withLink(
+                LinkAnnotation.Url(
+                    url,
+                    TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                ),
+            ) { withStyle(style) { append(s.text) } }
+        } else {
+            withStyle(style) { append(s.text) }
+        }
+    }
+}

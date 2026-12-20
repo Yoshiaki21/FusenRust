@@ -1,6 +1,8 @@
 package com.gskraft.fusen.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -12,16 +14,26 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.gskraft.fusen.FusenApplication
 import com.gskraft.fusen.R
+import com.gskraft.fusen.ui.editor.EditorArgs
+import com.gskraft.fusen.ui.editor.EditorScreen
+import com.gskraft.fusen.ui.editor.EditorViewModel
 import com.gskraft.fusen.ui.notes.NotesScreen
 import com.gskraft.fusen.ui.notes.NotesViewModel
 import com.gskraft.fusen.ui.settings.SettingsScreen
@@ -37,6 +49,31 @@ enum class Destination(val label: String, val icon: Int) {
     Settings("設定", R.drawable.ic_settings),
 }
 
+/** 編集画面を開いている間の情報（`seq` は開くたびに増やし、ViewModel を開くごとに作る） */
+data class EditorSession(val seq: Int, val args: EditorArgs) {
+    companion object {
+        val Saver = listSaver<EditorSession?, Any?>(
+            save = { s ->
+                if (s == null) {
+                    emptyList()
+                } else {
+                    listOf(s.seq, s.args.noteId, s.args.startEditing, s.args.initialContent, s.args.initialTitle)
+                }
+            },
+            restore = { l ->
+                if (l.isEmpty()) {
+                    null
+                } else {
+                    EditorSession(
+                        l[0] as Int,
+                        EditorArgs(l[1] as String?, l[2] as Boolean, l[3] as String?, l[4] as String?),
+                    )
+                }
+            },
+        )
+    }
+}
+
 /** アプリ全体: ドロワーと画面の切り替え */
 @Composable
 fun FusenApp() {
@@ -44,38 +81,71 @@ fun FusenApp() {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val openDrawer: () -> Unit = { scope.launch { drawer.open() } }
+    // 開いている編集画面（Fold の開閉などで Activity が作り直されても残す）
+    var editor by rememberSaveable(stateSaver = EditorSession.Saver) { mutableStateOf<EditorSession?>(null) }
+    var seq by rememberSaveable { mutableIntStateOf(0) }
+    val openEditor: (EditorArgs) -> Unit = { args ->
+        seq += 1
+        editor = EditorSession(seq, args)
+    }
+
+    // 起動時に下書きが残っていたら、その付箋を編集状態で開き直す（spec.md 4.2）
+    val app = LocalContext.current.applicationContext as FusenApplication
+    LaunchedEffect(Unit) {
+        if (editor != null) return@LaunchedEffect
+        app.settings.newNoteDraft?.let { d ->
+            val (t, c) = d.split(EditorViewModel.DRAFT_SEPARATOR, limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+            openEditor(EditorArgs(null, initialTitle = t, initialContent = c))
+            return@LaunchedEffect
+        }
+        runCatching { app.repository.drafts() }.getOrNull()?.firstOrNull()?.let { d ->
+            openEditor(EditorArgs(d.noteId, startEditing = true, initialContent = d.content))
+        }
+    }
 
     // 一覧以外では戻るで一覧へ
-    BackHandler(enabled = dest != Destination.Notes && !drawer.isOpen) { dest = Destination.Notes }
+    BackHandler(enabled = editor == null && dest != Destination.Notes && !drawer.isOpen) { dest = Destination.Notes }
 
-    ModalNavigationDrawer(
-        drawerState = drawer,
-        drawerContent = {
-            ModalDrawerSheet {
-                Text(
-                    "FusenRust",
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
-                )
-                Destination.entries.forEach { d ->
-                    NavigationDrawerItem(
-                        label = { Text(d.label) },
-                        icon = { Icon(painterResource(d.icon), contentDescription = null) },
-                        selected = d == dest,
-                        onClick = {
-                            dest = d
-                            scope.launch { drawer.close() }
-                        },
-                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+    // 編集画面は一覧の上に重ねる（閉じたとき一覧のスクロール位置が残るように）
+    Box(Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            drawerContent = {
+                ModalDrawerSheet {
+                    Text(
+                        "FusenRust",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
                     )
+                    Destination.entries.forEach { d ->
+                        NavigationDrawerItem(
+                            label = { Text(d.label) },
+                            icon = { Icon(painterResource(d.icon), contentDescription = null) },
+                            selected = d == dest,
+                            onClick = {
+                                dest = d
+                                scope.launch { drawer.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                        )
+                    }
                 }
+            },
+        ) {
+            when (dest) {
+                Destination.Notes -> NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer, openEditor)
+                Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
+                Destination.Settings -> SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
             }
-        },
-    ) {
-        when (dest) {
-            Destination.Notes -> NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer)
-            Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
-            Destination.Settings -> SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
+        }
+        editor?.let { session ->
+            val vm: EditorViewModel = viewModel(
+                key = "editor:${session.seq}",
+                factory = viewModelFactory {
+                    initializer { EditorViewModel(app.repository, app.settings, session.args) }
+                },
+            )
+            EditorScreen(vm, onClosed = { editor = null })
         }
     }
 }

@@ -3,8 +3,10 @@ package com.gskraft.fusen.data
 import android.content.Context
 import android.util.Log
 import com.gskraft.fusen.ffi.DeviceOverview
+import com.gskraft.fusen.ffi.DraftInfo
 import com.gskraft.fusen.ffi.FfiException
 import com.gskraft.fusen.ffi.FusenCore
+import com.gskraft.fusen.ffi.NoteDetail
 import com.gskraft.fusen.ffi.NoteFilter
 import com.gskraft.fusen.ffi.NoteSummary
 import com.gskraft.fusen.ffi.SyncListener
@@ -47,6 +49,10 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
     /** 付箋・端末の集合が変わった（一覧を読み直す合図） */
     val changes: SharedFlow<Unit> = _changes
 
+    private val _remoteChanged = MutableSharedFlow<Set<String>>(extraBufferCapacity = 16)
+    /** 他の端末の変更を取り込んだ付箋（編集中の付箋なら「他の端末で更新されました」を出す） */
+    val remoteChanged: SharedFlow<Set<String>> = _remoteChanged
+
     private val listener = object : SyncListener {
         override fun onStatus(status: SyncStatusInfo) {
             _status.value = status
@@ -54,6 +60,7 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
         }
 
         override fun onNotesChanged(changed: List<String>, newNotes: List<String>) {
+            _remoteChanged.tryEmit(changed.toSet() + newNotes)
             _changes.tryEmit(Unit)
         }
 
@@ -119,6 +126,38 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
     /** ごみ箱の付箋 */
     suspend fun listTrash(): List<NoteSummary> = withContext(Dispatchers.IO) { core().listTrash() }
 
+    suspend fun getNote(id: String): NoteDetail = io { getNote(id) }
+
+    /** 新しい付箋を作る（空なら作らない。呼び出し側で判定する）。ID を返す */
+    suspend fun createNote(title: String, content: String, color: String, pinned: Boolean): String =
+        changed { createNote(title, content, color, pinned) }
+
+    /** 編集を保存する。版を作ったら true */
+    suspend fun saveNote(id: String, title: String, content: String, baseRev: Long?): Boolean =
+        changed { saveNote(id, title, content, baseRev) }
+
+    suspend fun toggleTask(id: String, start: ULong, end: ULong, checked: Boolean): Boolean =
+        changed { toggleTask(id, start, end, checked) }
+
+    suspend fun setColor(id: String, color: String) = changed { setColor(id, color) }
+
+    suspend fun trash(id: String) = changed { trashNote(id) }
+
+    suspend fun restore(id: String) = changed { restoreNote(id) }
+
+    suspend fun setPinned(id: String, pinned: Boolean) = changed { setPinned(id, pinned) }
+
+    suspend fun saveDraft(id: String, content: String) = io { saveDraft(id, content) }
+
+    suspend fun clearDraft(id: String) = io { clearDraft(id) }
+
+    suspend fun drafts(): List<DraftInfo> = io { drafts() }
+
+    private suspend fun <T> io(f: FusenCore.() -> T): T = withContext(Dispatchers.IO) { core().f() }
+
+    /** 付箋を変える呼び出し（終わったら一覧に読み直しを知らせる） */
+    private suspend fun <T> changed(f: FusenCore.() -> T): T = io(f).also { _changes.tryEmit(Unit) }
+
     /** 絞り込みのチップに出す端末 */
     suspend fun deviceOverview(): DeviceOverview =
         withContext(Dispatchers.IO) { core().deviceOverview() }
@@ -138,6 +177,8 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
 
     /** 設定を保存して接続し直す */
     fun applySettings(url: String, token: String) {
+        // 前の URL のままで、サーバーで分けていなかった頃のトークンを移してから URL を変える
+        settings.tokenFor(settings.serverUrl)
         settings.serverUrl = url
         if (token.isNotBlank()) settings.token = token
         onForeground()
@@ -150,7 +191,7 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
     /** 接続の確認。成功したら端末の数、失敗したら理由 */
     suspend fun check(url: String, token: String): Result<UInt> = withContext(Dispatchers.IO) {
         try {
-            Result.success(checkConnection(url, token.ifBlank { settings.token }))
+            Result.success(checkConnection(url, token.ifBlank { settings.tokenFor(url) }))
         } catch (e: FfiException) {
             Result.failure(e)
         }

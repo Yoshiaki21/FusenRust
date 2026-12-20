@@ -1,5 +1,6 @@
 package com.gskraft.fusen.ui.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,12 +60,15 @@ import com.gskraft.fusen.R
 import com.gskraft.fusen.ffi.DeviceSummary
 import com.gskraft.fusen.ffi.SyncStateKind
 import com.gskraft.fusen.ffi.SyncStatusInfo
+import com.gskraft.fusen.ui.editor.EditorArgs
 import com.gskraft.fusen.ui.theme.DeviceColors
+import com.gskraft.fusen.ui.theme.LocalDarkTheme
+import com.gskraft.fusen.ui.theme.NoteColors
 
 /** 一覧（メイン画面。docs/android-spec.md 7.2） */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NotesScreen(vm: NotesViewModel, openDrawer: () -> Unit) {
+fun NotesScreen(vm: NotesViewModel, openDrawer: () -> Unit, openEditor: (EditorArgs) -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val status by vm.status.collectAsStateWithLifecycle()
     val devices = ui.overview.devices
@@ -70,18 +77,39 @@ fun NotesScreen(vm: NotesViewModel, openDrawer: () -> Unit) {
         devices.associate { it.deviceKey to DeviceBadge(it.name, colors.getValue(it.deviceKey)) }
     }
 
+    val selecting = ui.selected.isNotEmpty()
+    BackHandler(enabled = selecting) { vm.clearSelection() }
+
     Scaffold(
+        floatingActionButton = {
+            if (!selecting) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SmallFloatingActionButton(
+                        onClick = { openEditor(EditorArgs(null, initialContent = "- [ ] ")) },
+                    ) {
+                        Icon(painterResource(R.drawable.ic_check_box), contentDescription = "チェックリストで始める")
+                    }
+                    FloatingActionButton(onClick = { openEditor(EditorArgs(null)) }) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "新しい付箋")
+                    }
+                }
+            }
+        },
         topBar = {
             Column(Modifier.statusBarsPadding()) {
-                SearchBar(
-                    query = ui.query,
-                    onQuery = vm::setQuery,
-                    grid = ui.grid,
-                    onToggleLayout = vm::toggleLayout,
-                    status = status,
-                    onSyncNow = vm::syncNow,
-                    openDrawer = openDrawer,
-                )
+                if (selecting) {
+                    SelectionBar(ui, vm)
+                } else {
+                    SearchBar(
+                        query = ui.query,
+                        onQuery = vm::setQuery,
+                        grid = ui.grid,
+                        onToggleLayout = vm::toggleLayout,
+                        status = status,
+                        onSyncNow = vm::syncNow,
+                        openDrawer = openDrawer,
+                    )
+                }
                 if (devices.isNotEmpty()) {
                     FilterChips(ui, devices, colors, vm)
                 }
@@ -106,11 +134,64 @@ fun NotesScreen(vm: NotesViewModel, openDrawer: () -> Unit) {
                     badges = badges,
                     grid = ui.grid,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+                    // 右下の FAB に最後のカードが隠れないよう、下を空ける
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 96.dp),
+                    selected = ui.selected,
+                    onClick = { n -> if (selecting) vm.toggleSelect(n.id) else openEditor(EditorArgs(n.id)) },
+                    onLongClick = { n -> vm.toggleSelect(n.id) },
                 )
             }
         }
     }
+}
+
+/** 選択モードの上部のバー: 選んだ数・ピン留め・色・ごみ箱 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionBar(ui: NotesUiState, vm: NotesViewModel) {
+    var palette by remember { mutableStateOf(false) }
+    val allPinned = ui.notes.filter { it.id in ui.selected }.all { it.pinned }
+    TopAppBar(
+        title = { Text("${ui.selected.size} 件を選択") },
+        navigationIcon = {
+            IconButton(onClick = vm::clearSelection) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "選択をやめる")
+            }
+        },
+        actions = {
+            IconButton(onClick = vm::pinSelected) {
+                Icon(
+                    painterResource(if (allPinned) R.drawable.ic_push_pin_fill1 else R.drawable.ic_push_pin),
+                    contentDescription = if (allPinned) "ピン留めを外す" else "ピン留め",
+                )
+            }
+            Box {
+                IconButton(onClick = { palette = true }) {
+                    Icon(painterResource(R.drawable.ic_palette), contentDescription = "色")
+                }
+                DropdownMenu(expanded = palette, onDismissRequest = { palette = false }) {
+                    NoteColors.keys.forEach { (key, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            leadingIcon = {
+                                Box(
+                                    Modifier.size(20.dp).clip(CircleShape)
+                                        .background(NoteColors.background(key, LocalDarkTheme.current)),
+                                )
+                            },
+                            onClick = {
+                                palette = false
+                                vm.colorSelected(key)
+                            },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = vm::trashSelected) {
+                Icon(painterResource(R.drawable.ic_delete), contentDescription = "ごみ箱へ")
+            }
+        },
+    )
 }
 
 /** Keep のような角丸の検索バー（左にドロワー、右に表示の切り替えと同期の状態） */

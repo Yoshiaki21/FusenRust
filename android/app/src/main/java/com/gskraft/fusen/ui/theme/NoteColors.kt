@@ -18,6 +18,9 @@ object NoteColors {
         Entry("gray", "灰", Color(0xFFE6E6E6), Color(0xFF3C3F43)),
     )
 
+    /** パレットのキーと表示名（表示順） */
+    val keys: List<Pair<String, String>> get() = entries.map { it.key to it.label }
+
     /** 文字色（デスクトップの palette.rs の TEXT と同じ） */
     private val textLight = Color(0xFF2B2B2B)
     private val textDark = Color(0xFFE8EAED)

@@ -39,6 +39,8 @@ data class NotesUiState(
     val loaded: Boolean = false,
     val refreshing: Boolean = false,
     val error: String? = null,
+    /** 長押しで選んだ付箋（空なら選択モードではない） */
+    val selected: Set<String> = emptySet(),
 ) {
     val filtering: Boolean get() = selectedKeys.isNotEmpty() || unplaced
 }
@@ -79,7 +81,16 @@ class NotesViewModel(
             if (keys != s.selectedKeys) setFilter(keys, s.unplaced)
             overview to repo.listNotes(s.query, NoteFilter(keys.toList(), s.unplaced))
         }.onSuccess { (overview, notes) ->
-            _ui.update { it.copy(notes = notes, overview = overview, loaded = true, error = null) }
+            val ids = notes.map { it.id }.toSet()
+            _ui.update {
+                it.copy(
+                    notes = notes,
+                    overview = overview,
+                    loaded = true,
+                    error = null,
+                    selected = it.selected intersect ids,
+                )
+            }
         }.onFailure { e ->
             _ui.update { it.copy(loaded = true, error = e.message) }
         }
@@ -130,6 +141,33 @@ class NotesViewModel(
     }
 
     fun syncNow() = repo.syncNow()
+
+    /** 長押し・選択モード中のタップ: 選択を切り替える */
+    fun toggleSelect(id: String) = _ui.update {
+        it.copy(selected = if (id in it.selected) it.selected - id else it.selected + id)
+    }
+
+    fun clearSelection() = _ui.update { it.copy(selected = emptySet()) }
+
+    /** 選んだ付箋をピン留めする（全部ピン留め済みなら外す） */
+    fun pinSelected() = onSelected { ids, notes ->
+        val pin = !notes.filter { it.id in ids }.all { it.pinned }
+        ids.forEach { repo.setPinned(it, pin) }
+    }
+
+    fun colorSelected(color: String) = onSelected { ids, _ -> ids.forEach { repo.setColor(it, color) } }
+
+    fun trashSelected() = onSelected { ids, _ -> ids.forEach { repo.trash(it) } }
+
+    private fun onSelected(f: suspend (Set<String>, List<NoteSummary>) -> Unit) {
+        val s = _ui.value
+        if (s.selected.isEmpty()) return
+        _ui.update { it.copy(selected = emptySet()) }
+        viewModelScope.launch {
+            runCatching { f(s.selected, s.notes) }
+                .onFailure { e -> _ui.update { it.copy(error = e.message) } }
+        }
+    }
 
     private companion object {
         const val REFRESH_TIMEOUT_MS = 3_000L

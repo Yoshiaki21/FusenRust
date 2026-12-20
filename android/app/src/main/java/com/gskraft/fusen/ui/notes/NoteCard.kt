@@ -1,6 +1,8 @@
 package com.gskraft.fusen.ui.notes
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,12 +53,28 @@ fun NoteCard(
     badges: Map<String, DeviceBadge>,
     maxLines: Int,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val dark = LocalDarkTheme.current
     val fg = NoteColors.content(dark)
+    val shape = RoundedCornerShape(12.dp)
     Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .then(
+                if (onClick != null || onLongClick != null) {
+                    Modifier.combinedClickable(onClick = { onClick?.invoke() }, onLongClick = onLongClick)
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier,
+            ),
+        shape = shape,
         colors = CardDefaults.cardColors(
             containerColor = NoteColors.background(note.color, dark),
             contentColor = fg,
