@@ -1903,8 +1903,8 @@ fn images_height(images: &[FitImage], width_of: impl Fn(&FitImage) -> f32) -> f3
 /// 本文が表示領域に収まるよう、全部の画像を同じ割合で縮めた幅を返す（D-020）。
 ///
 /// - 文字の大きさは変えない。文字の部分の高さは「本文の高さ − 今の画像の高さ」で求める
-/// - 今より大きくはしない（縮める必要がなければ、表のセルに収まらない画像のほかは空＝幅を指定しない）
-/// - 表のセルの中の画像は、列の幅（本文の幅を列で等分）に収める（D-031）
+/// - 表の外の画像は今より大きくはしない（縮める必要がなければ空＝幅を指定しない）
+/// - 表のセルの中の画像は、縦横比を保って列の幅（本文の幅を列で等分）いっぱいにする（D-031）
 /// - 画像の高さが `MIN_IMAGE_HEIGHT` より低くなるほどは縮めない（そのときはスクロールになる）
 fn fit_image_widths(
     images: &[FitImage],
@@ -1918,8 +1918,12 @@ fn fit_image_widths(
         // まだ測れていない
         return applied.clone();
     }
-    // 幅を指定しないときの幅（付箋の幅・列の幅に収まるよう縮んだ幅）
-    let natural = |i: &FitImage| i.width.min(room_for(i, m.content_width));
+    // 縮める前の幅。表の外は付箋の幅に収まるよう縮んだ幅（大きくはしない）、
+    // 表のセルの中は縦横比を保って列の幅いっぱい（小さい画像は大きくする。D-031）
+    let natural = |i: &FitImage| match i.cell {
+        None => i.width.min(m.content_width),
+        Some(_) => room_for(i, m.content_width),
+    };
     let shown = images_height(images, |i| {
         applied.get(&i.key).map_or(natural(i), |w| {
             (*w as f32).min(room_for(i, m.content_width))
@@ -1935,10 +1939,10 @@ fn fit_image_widths(
     scale = scale.max((MIN_IMAGE_HEIGHT / lowest).min(1.0));
     let width = |i: &FitImage| ((natural(i) * scale).floor() as u32).max(1);
     if scale >= 0.999 {
-        // 縮めなくても収まる。表のセルより大きい画像だけ、列の幅を指定する
+        // 縮めなくても収まる。表のセルの中の画像だけ、列の幅を指定する
         return images
             .iter()
-            .filter(|i| i.cell.is_some() && natural(i) < i.width - 0.5)
+            .filter(|i| i.cell.is_some())
             .map(|i| (i.key.clone(), width(i)))
             .collect();
     }
@@ -1952,6 +1956,8 @@ fn text_view_style() -> TextViewStyle {
         .bg(transparent_black())
         .rounded(px(6.));
     let code_block = StyleRefinement::default().rounded(px(6.));
+    // 表のセルの中身は縦にも中央に置く（横は表示用の本文で全部の列を中央揃えにしている。D-031）
+    let table_cell = StyleRefinement::default().justify_center().text_center();
     let table_head = StyleRefinement::default()
         .bg(palette::table_head())
         .text_color(text);
@@ -1962,6 +1968,7 @@ fn text_view_style() -> TextViewStyle {
         .with_code_block(code_block)
         .with_table(table)
         .with_table_head(table_head)
+        .with_table_cell(table_cell)
 }
 
 /// 画像の幅が変わったか。測った値の誤差で描き直しを繰り返さないよう、1px 以内の違いは同じとみなす
@@ -2081,9 +2088,10 @@ mod tests {
         let w = fit_image_widths(&imgs, &HashMap::new(), m);
         assert_eq!(w[&imgs[0].key], room as u32);
         assert_eq!(w[&imgs[1].key], room as u32);
-        // 列より小さい画像は指定しない
-        let small = [in_table(image(100.0, 100.0), 0)];
-        assert!(fit_image_widths(&small, &HashMap::new(), m).is_empty());
+        // 列より小さい画像も、縦横比を保って列の幅いっぱいにする
+        let small = [in_table(image(100.0, 50.0), 0)];
+        let w = fit_image_widths(&small, &HashMap::new(), m);
+        assert_eq!(w[&small[0].key], room as u32);
     }
 
     #[test]
@@ -2099,7 +2107,8 @@ mod tests {
             content_height: 50.0 + room,
             viewport_height: 50.0 + room,
         };
-        assert!(fit_image_widths(&imgs, &HashMap::new(), m).is_empty());
+        let w = fit_image_widths(&imgs, &HashMap::new(), m);
+        assert_eq!(w[&imgs[0].key], room as u32);
         // 表示領域が半分の画像の高さぶん足りなければ、両方を半分に縮める
         let short = FitMeasure {
             viewport_height: 50.0 + room / 2.0,
