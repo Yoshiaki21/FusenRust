@@ -259,6 +259,7 @@ pub fn display_text(
     replaces.extend(breaks.into_iter().map(|p| (p..p, "\\".to_string())));
     collect_sized_images(&root, None, &image_width, &mut replaces);
     collect_setext_rules(&root, content, &mut replaces);
+    collect_table_centering(&root, content, &mut replaces);
     replaces.extend(replace.iter().cloned());
     if replaces.is_empty() {
         return unchanged();
@@ -415,6 +416,52 @@ fn collect_sized_images(
     if let Some(children) = node.children() {
         for child in children {
             collect_sized_images(child, Some(node), image_width, out);
+        }
+    }
+}
+
+/// 表の区切りの行（`| --- | :-- |`）を全部の列で中央揃え（`:---:`）にする指定を集める。
+///
+/// 付箋の表は文字も画像もセルの中央に出す（左・右揃えは使わない。D-031）。
+/// 区切りの行の中の `-` と `:` の並びだけを置き換えるので、前置き（`> ` や字下げ）はそのまま残る。
+fn collect_table_centering(node: &Node, content: &str, out: &mut Vec<(Range<usize>, String)>) {
+    if let Node::Table(t) = node {
+        // 見出しの行の次の行が区切りの行
+        let Some(head_end) = t
+            .children
+            .first()
+            .and_then(|r| r.position().map(|p| p.end.offset))
+        else {
+            return;
+        };
+        let Some(nl) = content[head_end..].find('\n') else {
+            return;
+        };
+        let start = head_end + nl + 1;
+        let end = content[start..]
+            .find('\n')
+            .map_or(content.len(), |p| start + p);
+        let line = &content[start..end];
+        let mut i = 0;
+        let bytes = line.as_bytes();
+        while i < bytes.len() {
+            if matches!(bytes[i], b'-' | b':') {
+                let run_start = i;
+                while i < bytes.len() && matches!(bytes[i], b'-' | b':') {
+                    i += 1;
+                }
+                if line[run_start..i].contains('-') {
+                    out.push((start + run_start..start + i, ":---:".to_string()));
+                }
+            } else {
+                i += 1;
+            }
+        }
+        return;
+    }
+    if let Some(children) = node.children() {
+        for child in children {
+            collect_table_centering(child, content, out);
         }
     }
 }
@@ -632,7 +679,8 @@ mod tests {
         for s in [
             "```\na\nb\n```",
             "`a\nb`",
-            "| a | b |\n|---|---|\n| 1 | 2 |",
+            // 表は区切りの行だけ中央揃えに変わる（tables_are_centered）
+            "| a | b |\n|:---:|:---:|\n| 1 | 2 |",
             "- a\n- b",
             "# 見出し\n本文",
             "a  \nb",
@@ -667,6 +715,22 @@ mod tests {
         let slash = d.text.find('\\').unwrap();
         assert_eq!(d.to_source(slash..slash + 1), None);
         assert_eq!(d.to_source(0..d.text.len() + 1), None);
+    }
+
+    #[test]
+    fn tables_are_centered() {
+        let src = "| a | b |\n|---|:--|\n| 1 | 2 |\n\n> | c |\n> | --: |\n> | 3 |\n";
+        let d = display_text(src, |_| None, &[]);
+        assert_eq!(
+            d.text,
+            "| a | b |\n|:---:|:---:|\n| 1 | 2 |\n\n> | c |\n> | :---: |\n> | 3 |\n"
+        );
+        // 区切りの行の後ろの位置も元の本文に戻せる
+        let three = d.text.find('3').unwrap();
+        assert_eq!(
+            d.to_source(three..three + 1),
+            Some(src.find('3').unwrap()..src.find('3').unwrap() + 1)
+        );
     }
 
     #[test]
