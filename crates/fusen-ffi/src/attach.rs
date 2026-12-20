@@ -95,6 +95,26 @@ impl FusenCore {
         Ok(())
     }
 
+    /// 添付を付箋から外す（本文の参照も消す。`detach` 版を作る。実体は消さないので履歴から戻せる）
+    pub fn detach_attachment(
+        &self,
+        note_id: String,
+        attachment_id: String,
+    ) -> Result<(), FfiError> {
+        let note_id = parse_id(&note_id)?;
+        let attachment_id = parse_id(&attachment_id)?;
+        let n = self.store.note(note_id)?;
+        let content = markdown::remove_reference(&n.content, attachment_id);
+        if self
+            .store
+            .remove_attachment(note_id, attachment_id, Some(&content))?
+            .is_some()
+        {
+            self.sync_now();
+        }
+        Ok(())
+    }
+
     /// 付箋に付いている添付（本文から参照されていないものも含む）
     pub fn attachments(&self, note_id: String) -> Result<Vec<AttachmentInfo>, FfiError> {
         let n = self.store.note(parse_id(&note_id)?)?;
@@ -241,9 +261,17 @@ mod tests {
         assert_eq!((small.width(), small.height()), (200, 100));
         // 2 回目はキャッシュを返す
         assert_eq!(
-            core.image_preview(a.id, 200).expect("変換").as_deref(),
+            core.image_preview(a.id.clone(), 200)
+                .expect("変換")
+                .as_deref(),
             Some(p.as_str())
         );
+
+        // 外すと本文の参照も消える
+        core.detach_attachment(id.clone(), a.id).expect("外せない");
+        let n = core.get_note(id.clone()).expect("読めない");
+        assert_eq!(n.content.trim(), "本文");
+        assert!(core.attachments(id).expect("一覧").is_empty());
     }
 
     #[test]
