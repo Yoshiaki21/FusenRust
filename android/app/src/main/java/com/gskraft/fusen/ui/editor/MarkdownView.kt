@@ -95,7 +95,7 @@ fun MarkdownView(
                         .horizontalScroll(rememberScrollState())
                         .padding(8.dp),
                 )
-                is MdBlock.Table -> Table(b.rows, body, fg, link)
+                is MdBlock.Table -> Table(b.rows, body, fg, link, onImageClick, onImageLongClick)
                 MdBlock.Rule -> HorizontalDivider(color = fg.copy(alpha = 0.35f))
                 is MdBlock.Image -> AttachmentImage(
                     b.url,
@@ -158,25 +158,84 @@ private fun ListItem(
     }
 }
 
+/** 表のセルの中身の一続き（文字の列か、画像 1 枚） */
+private sealed interface CellPart {
+    data class Words(val spans: List<MdSpan>) : CellPart
+    data class Picture(val url: String, val alt: String) : CellPart
+}
+
+/** セルの飾り付きの文字の列を、文字と画像に分ける（画像の間の空白だけの文字は捨てる） */
+private fun cellParts(cell: List<MdSpan>): List<CellPart> {
+    val parts = mutableListOf<CellPart>()
+    var words = mutableListOf<MdSpan>()
+    fun flush() {
+        if (words.any { it.text.isNotBlank() }) parts += CellPart.Words(words)
+        words = mutableListOf()
+    }
+    cell.forEach { s ->
+        val url = s.image
+        if (url == null) {
+            words += s
+        } else {
+            flush()
+            parts += CellPart.Picture(url, s.text)
+        }
+    }
+    flush()
+    return parts
+}
+
+/**
+ * 表。背景は塗らない（付箋の色のまま）。
+ * 画像を含む表は付箋の幅いっぱいに列を等分し、セルの中に画像を描く。文字だけの表は横にスクロールする
+ */
 @Composable
-private fun Table(rows: List<List<List<MdSpan>>>, body: TextStyle, fg: Color, link: Color) {
+private fun Table(
+    rows: List<List<List<MdSpan>>>,
+    body: TextStyle,
+    fg: Color,
+    link: Color,
+    onImageClick: ((String) -> Unit)?,
+    onImageLongClick: ((String) -> Unit)?,
+) {
     val border = fg.copy(alpha = 0.35f)
+    val hasImage = rows.any { r -> r.any { c -> c.any { it.image != null } } }
+    val columns = rows.maxOfOrNull { it.size } ?: 0
+    val maxPx = imageMaxPx()
     Column(
-        Modifier
-            .horizontalScroll(rememberScrollState())
+        (if (hasImage) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
             .border(1.dp, border, RoundedCornerShape(4.dp)),
     ) {
         rows.forEachIndexed { i, row ->
-            Row(Modifier.height(IntrinsicSize.Min)) {
-                row.forEach { cell ->
-                    Text(
-                        spansText(cell, link),
-                        style = if (i == 0) body.copy(fontWeight = FontWeight.Bold) else body,
-                        modifier = Modifier
-                            .widthIn(min = 64.dp, max = 240.dp)
+            Row((if (hasImage) Modifier.fillMaxWidth() else Modifier).height(IntrinsicSize.Min)) {
+                // 画像を含む表は、足りないセルも空で描いて列をそろえる
+                for (c in 0 until if (hasImage) columns else row.size) {
+                    val cell = row.getOrElse(c) { emptyList() }
+                    val width = if (hasImage) Modifier.weight(1f) else Modifier.widthIn(min = 64.dp, max = 240.dp)
+                    Column(
+                        width
+                            .fillMaxHeight()
                             .border(0.5.dp, border)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    ) {
+                        cellParts(cell).forEach { part ->
+                            when (part) {
+                                is CellPart.Words -> Text(
+                                    spansText(part.spans, link),
+                                    style = if (i == 0) body.copy(fontWeight = FontWeight.Bold) else body,
+                                )
+                                is CellPart.Picture -> AttachmentImage(
+                                    part.url,
+                                    part.alt,
+                                    maxPx,
+                                    fg,
+                                    onClick = onImageClick?.let { f -> { f(part.url) } },
+                                    onLongClick = onImageLongClick?.let { f -> { f(part.url) } },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
