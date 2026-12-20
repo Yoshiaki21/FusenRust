@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -187,7 +188,8 @@ private fun cellParts(cell: List<MdSpan>): List<CellPart> {
 
 /**
  * 表。背景は塗らない（付箋の色のまま）。
- * 画像を含む表は付箋の幅いっぱいに列を等分し、セルの中に画像を描く。文字だけの表は横にスクロールする
+ * 画像を含む表は付箋の幅いっぱいに列を等分し、セルの中に画像を描く（縦横比を保ってセルの幅いっぱい）。文字だけの表は横にスクロールする。
+ * セルの中身は文字も画像も縦横とも中央に置く
  */
 @Composable
 private fun Table(
@@ -217,13 +219,16 @@ private fun Table(
                             .fillMaxHeight()
                             .border(0.5.dp, border)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
+                        // 文字も画像もセルの中央に置く（左・右揃えは使わない。D-031）
                         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         cellParts(cell).forEach { part ->
                             when (part) {
                                 is CellPart.Words -> Text(
                                     spansText(part.spans, link),
-                                    style = if (i == 0) body.copy(fontWeight = FontWeight.Bold) else body,
+                                    style = (if (i == 0) body.copy(fontWeight = FontWeight.Bold) else body)
+                                        .copy(textAlign = TextAlign.Center),
                                 )
                                 is CellPart.Picture -> AttachmentImage(
                                     part.url,
