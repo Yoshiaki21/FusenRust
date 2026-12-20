@@ -385,25 +385,7 @@ impl Worker {
             tracing::info!("競合の印が付いた版: {:?}", report.pushed.conflicts);
         }
 
-        // この端末に貼ってある付箋の、本文中に表示する画像はすぐ取得する
-        // （貼っていない付箋の画像は、貼ったとき・管理画面で見たときに取得する。D-012）
-        let mut fetched = false;
-        for meta in self
-            .store
-            .missing_blobs_of_pasted()
-            .map_err(|e| e.to_string())?
-        {
-            if !markdown::is_inline_image(&meta.mime) || meta.size > self.max_blob_bytes {
-                continue;
-            }
-            match fusen_core::sync::fetch_blob(&self.store, transport, &meta, self.max_blob_bytes)
-                .await
-            {
-                Ok(_) => fetched = true,
-                Err(e) => tracing::warn!("画像を取得できません（{}）: {e}", meta.file_name),
-            }
-        }
-        if fetched {
+        if prefetch_images(&self.store, transport, self.max_blob_bytes).await? {
             let _ = self.events.try_send(SyncEvent::BlobsFetched);
         }
         Ok(())
@@ -438,6 +420,44 @@ impl Worker {
         let _ = self.events.try_send(SyncEvent::BlobsFetched);
         Ok(path)
     }
+}
+
+/// この端末に貼ってある付箋の、本文中に表示する画像を取得する（`max_bytes` を超える画像は取得しない）。
+/// 貼っていない付箋の画像は、貼ったとき・管理画面で見たときに取得する（D-012）。1 枚でも取得したら true
+async fn prefetch_images(
+    store: &Store,
+    transport: &HttpTransport,
+    max_bytes: u64,
+) -> Result<bool, String> {
+    let mut fetched = false;
+    for meta in store.missing_blobs_of_pasted().map_err(|e| e.to_string())? {
+        if !markdown::is_inline_image(&meta.mime) || meta.size > max_bytes {
+            continue;
+        }
+        match fusen_core::sync::fetch_blob(store, transport, &meta, max_bytes).await {
+            Ok(_) => fetched = true,
+            Err(e) => tracing::warn!("画像を取得できません（{}）: {e}", meta.file_name),
+        }
+    }
+    Ok(fetched)
+}
+
+/// 1 回だけ同期する（Android のバックグラウンドの定期実行。WebSocket はつながない）。
+/// 版の送受信・貼ってある集合の送受信・画像の取得をして、変わった付箋の数を返す
+pub async fn sync_once(
+    store: &Store,
+    cfg: &ServerConfig,
+    prefetch_max_bytes: u64,
+) -> Result<usize, String> {
+    let transport = HttpTransport::new(cfg.clone()).map_err(|e| e.to_string())?;
+    let report = fusen_core::sync::sync_once(store, &transport)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = fusen_core::sync::sync_placed(store, &transport, false, true).await {
+        tracing::warn!("貼ってある集合を送受信できません: {e}");
+    }
+    prefetch_images(store, &transport, prefetch_max_bytes).await?;
+    Ok(report.pulled.changed_notes.len() + report.pulled.new_notes.len())
 }
 
 /// 接続の確認（設定画面のボタン）。サーバーに届くか（TLS を含む）を確かめてから、トークンが使えるかを確かめる。
