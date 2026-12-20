@@ -147,7 +147,7 @@ fn plain_line(line: &str) -> String {
 }
 
 /// `![説明](url)` / `[文字](url)` を「説明」「文字」にする
-fn strip_links(s: &str) -> String {
+pub(crate) fn strip_links(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(open) = rest.find('[') {
