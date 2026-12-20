@@ -20,6 +20,8 @@ pub struct Span {
     pub code: bool,
     /// リンク先（`attachment://…` を含む）
     pub link: Option<String>,
+    /// 画像（URL。`text` は説明の文字）。表のセルでは画像として描き、ほかの場所では説明の文字にする
+    pub image: Option<String>,
 }
 
 /// リストの項目の印
@@ -281,7 +283,9 @@ fn inline_spans(nodes: &[Node]) -> Vec<Span> {
                     && last.italic == s.italic
                     && last.strike == s.strike
                     && last.code == s.code
-                    && last.link == s.link =>
+                    && last.link == s.link
+                    && last.image.is_none()
+                    && s.image.is_none() =>
             {
                 last.text.push_str(&s.text);
             }
@@ -318,8 +322,12 @@ fn inline(n: &Node, style: &Span, out: &mut Vec<Span>) {
             },
         ),
         Node::Html(h) => push(&h.value, out, style),
-        // 見出しやリストの中の画像は説明の文字にする（段落の中の画像は画像のブロックに分ける）
-        Node::Image(img) => push(&img.alt, out, style),
+        // 画像は説明の文字に URL を付けて残す（表のセルでは画像として描く。段落の中の画像は画像のブロックに分ける）
+        Node::Image(img) => out.push(Span {
+            text: img.alt.clone(),
+            image: Some(img.url.clone()),
+            ..style.clone()
+        }),
         Node::Strong(s) => children(
             &s.children,
             &Span {
@@ -454,6 +462,24 @@ mod tests {
                 text: "code".into()
             }
         );
+    }
+
+    #[test]
+    fn images_in_table_cells_keep_their_url() {
+        let b =
+            blocks("|写真|説明|\n|-|-|\n|![猫](attachment://a) ![犬](attachment://b)|猫と犬|\n");
+        let Block::Table { rows } = &b[0] else {
+            panic!("{b:?}")
+        };
+        let images: Vec<_> = rows[1][0]
+            .iter()
+            .filter_map(|s| s.image.as_deref().map(|u| (u, s.text.as_str())))
+            .collect();
+        assert_eq!(
+            images,
+            vec![("attachment://a", "猫"), ("attachment://b", "犬")]
+        );
+        assert_eq!(rows[1][1][0].text, "猫と犬");
     }
 
     #[test]

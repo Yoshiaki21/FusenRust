@@ -47,6 +47,8 @@ pub struct MdSpan {
     pub strike: bool,
     pub code: bool,
     pub link: Option<String>,
+    /// 画像の URL（`text` は説明の文字）。表のセルでは画像として描く
+    pub image: Option<String>,
 }
 
 /// リストの項目の印。チェックボックスの `marker_start` / `marker_end` は [`FusenCore::toggle_task`] に渡す
@@ -122,6 +124,7 @@ fn spans(v: Vec<Span>) -> Vec<MdSpan> {
             strike: s.strike,
             code: s.code,
             link: s.link,
+            image: s.image,
         })
         .collect()
 }
