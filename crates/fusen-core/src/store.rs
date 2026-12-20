@@ -356,6 +356,18 @@ impl Store {
         self.register_attachment(note_id, sha256, size, file_name)
     }
 
+    /// ファイルを、`file_name` の名前の添付として取り込む（Android の一時ファイルなど、元の名前がパスにないとき）。版は作らない。
+    pub fn import_attachment_file_as(
+        &self,
+        note_id: Uuid,
+        path: &Path,
+        file_name: &str,
+        max_bytes: u64,
+    ) -> Result<AttachmentMeta> {
+        let (sha256, size) = self.blobs.import_file(path, max_bytes)?;
+        self.register_attachment(note_id, sha256, size, file_name.to_string())
+    }
+
     /// バイト列（クリップボードからの貼り付けなど）を添付として取り込む。版は作らない。
     pub fn import_attachment_bytes(
         &self,
