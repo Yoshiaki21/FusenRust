@@ -8,10 +8,12 @@
 
 mod core;
 mod error;
+mod notes;
 mod sync;
 
 pub use crate::core::FusenCore;
 pub use error::FfiError;
+pub use notes::{CardLine, DeviceOverview, DeviceSummary, LineKind, NoteFilter, NoteSummary};
 pub use sync::{SyncListener, SyncStateKind, SyncStatusInfo};
 
 uniffi::setup_scaffolding!();

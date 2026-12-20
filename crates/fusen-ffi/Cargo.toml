@@ -32,3 +32,6 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 # ログを logcat に出す
 [target.'cfg(target_os = "android")'.dependencies]
 paranoid-android = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
