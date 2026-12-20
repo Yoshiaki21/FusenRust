@@ -6,8 +6,8 @@
 //! （ウィンドウのサブクラス化は持ち主のスレッドでしかできないため）。
 //!
 //! - タスクバー・Alt+Tab から外す: `WS_EX_TOOLWINDOW`（表示中に変えたときは一度隠して出し直す）
-//! - 壁モード: `HWND_BOTTOM`。クリックなどで前に出ようとしたら、サブクラスの `WM_WINDOWPOSCHANGING` で最背面に戻す
-//! - 最前面モード: `HWND_TOPMOST`
+//! - ピンなし: 普通のウィンドウ（`HWND_NOTOPMOST`。常に背面にはしない。D-033）
+//! - 最前面モード（ピン）: `HWND_TOPMOST`
 //! - 位置が決まるまで見せない（D-008）: DWM のクローク（`DWMWA_CLOAK`）
 //! - バーのドラッグ移動: gpui の `window_control_area(Drag)`（`HTCAPTION`）。右下のつまみは `WM_NCHITTEST` で `HTBOTTOMRIGHT`
 //!   （gpui の Windows 版は `start_window_move` / `start_window_resize` が未実装のため）
@@ -65,14 +65,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     EnumWindows, FindWindowW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
     GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    HTBOTTOMRIGHT, HTCLIENT, HWND_BOTTOM, HWND_MESSAGE, HWND_TOP, HWND_TOPMOST, IsIconic,
+    HTBOTTOMRIGHT, HTCLIENT, HWND_MESSAGE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsIconic,
     MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW, RegisterClassW, SC_MAXIMIZE,
     SMTO_ABORTIFHUNG, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOWPOS, WM_APP, WM_COPYDATA, WM_ENDSESSION,
+    SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_COPYDATA, WM_ENDSESSION,
     WM_EXITSIZEMOVE, WM_HOTKEY, WM_NCDESTROY, WM_NCHITTEST, WM_QUERYENDSESSION, WM_SYSCOMMAND,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_OVERLAPPED,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_OVERLAPPED,
 };
 
 use super::{AppEvent, Command, caption_prefix, hide_menu_label, note_id_from_caption};
@@ -603,10 +602,8 @@ pub fn set_notes_hidden(_profile: Option<&str>, captions: Vec<String>, hidden: b
             }
             if !hidden {
                 // 表示し直すと前に出ることがあるので、層を付け直す
-                match layer_of(hwnd) {
-                    Some(Layer::Bottom) => set_layer(hwnd, Layer::Bottom),
-                    Some(Layer::Top) => set_layer(hwnd, Layer::Top),
-                    _ => {}
+                if layer_of(hwnd) == Some(Layer::Top) {
+                    set_layer(hwnd, Layer::Top);
                 }
             }
         }
@@ -620,12 +617,10 @@ pub fn set_notes_hidden(_profile: Option<&str>, captions: Vec<String>, hidden: b
 /// 付箋ウィンドウの層
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
-    /// 壁モード（常に最背面に戻す）
-    Bottom,
+    /// 普通のウィンドウ（ピンなし。常に背面にはしない。D-033）
+    Normal,
     /// 最前面モード
     Top,
-    /// 一時的に前面に出している（管理画面から選んだとき。フォーカスが外れたらアプリが元に戻す）
-    Free,
 }
 
 thread_local! {
@@ -692,7 +687,7 @@ fn setup_note_window(hwnd: HWND) -> bool {
     if layer_of(hwnd).is_some() {
         return false;
     }
-    set_layer_state(hwnd, Layer::Bottom);
+    set_layer_state(hwnd, Layer::Normal);
     unsafe {
         SetWindowSubclass(hwnd, Some(note_subclass_proc), NOTE_SUBCLASS_ID, 0);
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -866,10 +861,8 @@ fn apply_geometry(hwnd: HWND, g: Geometry) {
 fn set_layer(hwnd: HWND, layer: Layer) {
     set_layer_state(hwnd, layer);
     let after = match layer {
-        // 最前面のウィンドウを HWND_BOTTOM に置くと最前面も外れる
-        Layer::Bottom => HWND_BOTTOM,
+        Layer::Normal => HWND_NOTOPMOST,
         Layer::Top => HWND_TOPMOST,
-        Layer::Free => return,
     };
     unsafe {
         SetWindowPos(
@@ -902,7 +895,7 @@ pub fn apply_note_window(
         if let Some(g) = geometry {
             apply_geometry(hwnd, g);
         }
-        set_layer(hwnd, if on_top { Layer::Top } else { Layer::Bottom });
+        set_layer(hwnd, if on_top { Layer::Top } else { Layer::Normal });
         if reveal {
             cloak(hwnd, false);
         }
@@ -920,7 +913,6 @@ pub fn reveal_note_window(_profile: Option<&str>, caption: &str) {
 }
 
 /// 付箋を前面に出してフォーカスする（管理画面の一覧から選んだとき）。
-/// 壁モードの付箋は一時的に最背面の維持を外す。フォーカスが外れたらアプリが元の層に戻す。
 pub fn activate_note_window(_profile: Option<&str>, caption: &str) {
     let caption = caption.to_string();
     run_later(move || activate_note_window_now(&caption));
@@ -931,9 +923,6 @@ fn activate_note_window_now(caption: &str) {
         return;
     };
     setup_note_window(hwnd);
-    if layer_of(hwnd) == Some(Layer::Bottom) {
-        set_layer_state(hwnd, Layer::Free);
-    }
     unsafe {
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
@@ -975,14 +964,6 @@ unsafe extern "system" fn note_subclass_proc(
     _data: usize,
 ) -> LRESULT {
     match msg {
-        WM_WINDOWPOSCHANGING => {
-            // 壁モード: 前に出ようとしたら最背面に戻す
-            // SAFETY: WM_WINDOWPOSCHANGING の lparam は WINDOWPOS を指す
-            let pos = unsafe { &mut *(lparam as *mut WINDOWPOS) };
-            if layer_of(hwnd) == Some(Layer::Bottom) && pos.flags & SWP_NOZORDER == 0 {
-                pos.hwndInsertAfter = HWND_BOTTOM;
-            }
-        }
         WM_NCHITTEST => {
             let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
             if r == HTCLIENT as LRESULT && in_grip(hwnd, lparam) {

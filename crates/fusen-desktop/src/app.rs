@@ -441,7 +441,7 @@ pub fn toggle_slideshow_pause(cx: &mut App, note_id: Uuid, index: usize) {
     }
 }
 
-/// 付箋の層（壁 / 最前面）を KWin に反映する
+/// 付箋の層（ピンなし = 普通 / ピン = 最前面）をウィンドウマネージャーに反映する
 pub fn apply_layer(cx: &App, note_id: Uuid, on_top: bool) {
     let caption = platform::note_caption(profile(cx).as_deref(), note_id);
     imp::apply_note_window(profile(cx).as_deref(), &caption, on_top, None, true);

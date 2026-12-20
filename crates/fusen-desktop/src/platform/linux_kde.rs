@@ -539,6 +539,7 @@ fn js_str(s: &str) -> String {
 }
 
 /// 付箋ウィンドウの層と表示を設定する。`geometry` があればその位置・サイズに置く。
+/// `on_top` なら常に最前面、そうでなければ普通のウィンドウ（常に背面にはしない。D-033）。
 ///
 /// 全仮想デスクトップに表示し、タスクバー・ページャー・Alt+Tab から外す。
 /// `reveal` が true なら、表示直後に透明にしておいたウィンドウを見えるようにする
@@ -562,7 +563,7 @@ pub fn apply_note_window(
         r#"
 for (const w of workspace.windowList()) {{
     if (w.caption !== {caption}) continue;
-    w.keepBelow = {below};
+    w.keepBelow = false;
     w.keepAbove = {above};
     w.skipTaskbar = true;
     w.skipPager = true;
@@ -573,7 +574,6 @@ for (const w of workspace.windowList()) {{
 }}
 "#,
         caption = js_str(caption),
-        below = !on_top,
         above = on_top,
         reveal_js = if reveal { "w.opacity = 1;" } else { "" },
     );
@@ -598,8 +598,7 @@ for (const w of workspace.windowList()) {{
 }
 
 /// 付箋を前面に出してフォーカスする（管理画面の一覧から選んだとき）。
-///
-/// 壁モードの付箋は一時的に常に背面を外す。フォーカスが外れたらアプリが元の層に戻す。
+/// 以前の版の常に背面が残っていても外す（D-033）。
 pub fn activate_note_window(profile: Option<&str>, caption: &str) {
     let source = format!(
         r#"
