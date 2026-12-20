@@ -3,26 +3,24 @@ package com.gskraft.fusen.ui.editor
 import android.content.Intent
 import android.text.format.DateUtils
 import android.text.format.Formatter
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.FileProvider
-import com.gskraft.fusen.FusenApplication
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,6 +79,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gskraft.fusen.R
+import com.gskraft.fusen.ffi.AttachmentInfo
 import com.gskraft.fusen.ffi.SnippetKind
 import com.gskraft.fusen.ui.notes.DeviceDot
 import com.gskraft.fusen.ui.theme.DeviceColors
@@ -185,6 +184,7 @@ private fun TopBar(vm: EditorViewModel, ui: EditorUi, fg: Color) {
 
 @Composable
 private fun Body(vm: EditorViewModel, ui: EditorUi, fg: Color, modifier: Modifier) {
+    val imageOpener = rememberAttachmentOpener()
     val focus = remember { FocusRequester() }
     val body = MaterialTheme.typography.bodyLarge.copy(color = fg)
     val accent = MaterialTheme.colorScheme.primary
@@ -259,7 +259,7 @@ private fun Body(vm: EditorViewModel, ui: EditorUi, fg: Color, modifier: Modifie
                 if (ui.loaded && ui.blocks.isEmpty()) {
                     Text("メモを入力", style = body.copy(color = fg.copy(alpha = 0.45f)))
                 }
-                MarkdownView(ui.blocks, fg, vm::toggleTask)
+                MarkdownView(ui.blocks, fg, vm::toggleTask, onImageClick = imageOpener::openUrl)
             }
         }
         AttachmentChips(ui, vm.content.text.toString(), fg)
@@ -276,9 +276,7 @@ private fun AttachmentChips(ui: EditorUi, content: String, fg: Color) {
     val chips = ui.attachments.filter { !(it.isImage && content.contains("attachment://${it.id}")) }
     if (chips.isEmpty()) return
     val context = LocalContext.current
-    val app = context.applicationContext as FusenApplication
-    val scope = rememberCoroutineScope()
-    var opening by remember { mutableStateOf<String?>(null) }
+    val opener = rememberAttachmentOpener()
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -286,24 +284,7 @@ private fun AttachmentChips(ui: EditorUi, content: String, fg: Color) {
     ) {
         chips.forEach { a ->
             AssistChip(
-                onClick = {
-                    if (opening != null) return@AssistChip
-                    opening = a.id
-                    scope.launch {
-                        try {
-                            val file = app.repository.fileForOpening(a)
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-                            val view = Intent(Intent.ACTION_VIEW)
-                                .setDataAndType(uri, a.mime)
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            context.startActivity(Intent.createChooser(view, a.fileName))
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "開けません: ${e.message}", Toast.LENGTH_LONG).show()
-                        } finally {
-                            opening = null
-                        }
-                    }
-                },
+                onClick = { opener.open(a) },
                 label = {
                     Text(
                         "${a.fileName}（${Formatter.formatShortFileSize(context, a.size.toLong())}）",
@@ -312,7 +293,7 @@ private fun AttachmentChips(ui: EditorUi, content: String, fg: Color) {
                     )
                 },
                 leadingIcon = {
-                    if (opening == a.id) {
+                    if (opener.opening == a.id) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
@@ -328,12 +309,53 @@ private fun AttachmentChips(ui: EditorUi, content: String, fg: Color) {
     }
 }
 
+/** 付箋の添付の一覧（︙ の「添付ファイル」）。タップで他のアプリで開く */
+@Composable
+private fun AttachmentsDialog(attachments: List<AttachmentInfo>, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val opener = rememberAttachmentOpener()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+        title = { Text("添付ファイル") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                attachments.forEach { a ->
+                    ListItem(
+                        headlineContent = { Text(a.fileName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            Text(
+                                Formatter.formatShortFileSize(context, a.size.toLong()) +
+                                    if (a.available) "" else "・未取得",
+                            )
+                        },
+                        leadingContent = {
+                            if (opener.opening == a.id) {
+                                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    painterResource(if (a.isImage) R.drawable.ic_image else R.drawable.ic_attach_file),
+                                    contentDescription = null,
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable { opener.open(a) },
+                    )
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun BottomBar(vm: EditorViewModel, ui: EditorUi, fg: Color) {
     var plusMenu by remember { mutableStateOf(false) }
     var palette by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    var showAttachments by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    if (showAttachments) AttachmentsDialog(ui.attachments, onDismiss = { showAttachments = false })
     // 写真を選ぶ（Photo Picker。権限は要らない）
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addAttachment(uri, "image.jpg")
@@ -453,6 +475,16 @@ private fun BottomBar(vm: EditorViewModel, ui: EditorUi, fg: Color) {
                 Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "その他")
             }
             DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                if (ui.attachments.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("添付ファイル（${ui.attachments.size}）") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_attach_file), contentDescription = null) },
+                        onClick = {
+                            more = false
+                            showAttachments = true
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("ごみ箱へ") },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null) },

@@ -58,6 +58,8 @@ fun MarkdownView(
     fg: Color,
     onToggleTask: (start: ULong, end: ULong, checked: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** 画像をタップした（`attachment://` の URL） */
+    onImageClick: ((String) -> Unit)? = null,
 ) {
     val body = MaterialTheme.typography.bodyLarge.copy(color = fg)
     val link = MaterialTheme.colorScheme.primary
@@ -93,7 +95,13 @@ fun MarkdownView(
                 )
                 is MdBlock.Table -> Table(b.rows, body, fg, link)
                 MdBlock.Rule -> HorizontalDivider(color = fg.copy(alpha = 0.35f))
-                is MdBlock.Image -> AttachmentImage(b.url, b.alt, imageMaxPx(), fg)
+                is MdBlock.Image -> AttachmentImage(
+                    b.url,
+                    b.alt,
+                    imageMaxPx(),
+                    fg,
+                    onClick = onImageClick?.let { f -> { f(b.url) } },
+                )
             }
         }
     }

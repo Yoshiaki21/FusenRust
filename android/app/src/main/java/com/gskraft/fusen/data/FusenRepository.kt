@@ -206,6 +206,9 @@ class FusenRepository(private val context: Context, private val settings: Settin
 
     suspend fun attachments(noteId: String): List<AttachmentInfo> = io { attachments(noteId) }
 
+    /** 添付 1 つ（メタデータがまだ届いていなければ null） */
+    suspend fun attachment(attachmentId: String): AttachmentInfo? = io { attachment(attachmentId) }
+
     /** 縮小した画像（メモリにも少し覚える）。実体がなければサーバーから取得する。読めなければ null */
     suspend fun image(attachmentId: String, maxPx: Int): ImageBitmap? {
         val key = "$attachmentId@$maxPx"
@@ -226,14 +229,22 @@ class FusenRepository(private val context: Context, private val settings: Settin
     }
 
     /**
-     * 添付を他のアプリで開くためのファイル（キャッシュに元の名前でコピーする。FileProvider で渡す）。
-     * 実体がなければサーバーから取得する
+     * 添付を他のアプリで開くためのファイルと MIME（キャッシュに元の名前でコピーする。FileProvider で渡す）。
+     * 実体がなければサーバーから取得する。JXL は Android のアプリで開けないので PNG に変換して渡す
      */
-    suspend fun fileForOpening(info: AttachmentInfo): File = withContext(Dispatchers.IO) {
-        val src = File(core().fetchAttachment(info.id))
+    suspend fun fileForOpening(info: AttachmentInfo): Pair<File, String> = withContext(Dispatchers.IO) {
+        val c = core()
+        val src = File(c.fetchAttachment(info.id))
         val dir = File(File(context.cacheDir, "open"), info.id).apply { mkdirs() }
         val name = info.fileName.replace('/', '_').ifBlank { "file" }
-        File(dir, name).also { if (!it.exists()) src.copyTo(it) }
+        if (info.mime == "image/jxl") {
+            val png = c.imagePreview(info.id, OPEN_JXL_MAX_PX.toUInt())
+                ?: throw IllegalStateException("画像を変換できません")
+            File(dir, name.substringBeforeLast('.') + ".png").also { if (!it.exists()) File(png).copyTo(it) } to
+                "image/png"
+        } else {
+            File(dir, name).also { if (!it.exists()) src.copyTo(it) } to info.mime
+        }
     }
 
     /** 縮小した画像のメモリ上のキャッシュ（バイト数で数える） */
@@ -291,5 +302,7 @@ class FusenRepository(private val context: Context, private val settings: Settin
         /** 本文に表示できない画像の形式（JPEG に変換してから添付する） */
         val CONVERT_TO_JPEG = setOf("image/heic", "image/heif", "image/avif", "image/webp")
         const val JPEG_QUALITY = 90
+        /** JXL を開くときに PNG にする大きさの上限（ピクセル） */
+        const val OPEN_JXL_MAX_PX = 4096
     }
 }
