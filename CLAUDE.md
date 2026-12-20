@@ -131,7 +131,7 @@
 - fusen-proto / fusen-core / fusen-client に gpui・OS 固有の UI の依存を入れない（Android 版で UniFFI から使うため）。UniFFI の属性は fusen-ffi にだけ書く
 - Android の Kotlin から FFI を呼ぶときは必ず `Dispatchers.IO`。SQLite・版・同期を Kotlin 側に持たない
 - 版は追記のみ。UPDATE は仮番号→確定番号の置き換え（`store.rs` の `confirm`）だけ。未同期の版は負の仮番号（D-004）
-- 同じ版の再送は op_id（UUIDv7）で冪等にする。版を後から指すときも番号ではなく op_id で覚える（番号は同期で変わる。D-004, D-010）
+- 同じ版の再送は op_id（UUIDv7）で冪等にする。版を後から指すとき（編集を始めた版など。Android も）も番号ではなく op_id で覚える（番号は同期で変わる。D-004, D-010, D-032）
 - 貼ってある集合（付箋 ID だけ）は端末ごとにサーバーへ丸ごと送り、全端末で共有する。送信待ちの印は `set_placement` と完全削除が自動で立てる（D-024）
 - 完全削除は端末ごと。墓標を残してサーバーに票を送り、有効なトークン全部の票がそろったらサーバーからも消す。行を DELETE するのはこの完全削除だけ（D-014）
 - サーバーの受付番号は `meta.last_server_seq` で採番し、`MAX(server_seq)` から作らない（版を消すと番号を使い回し、端末が取りこぼす。D-015）
