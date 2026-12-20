@@ -2,13 +2,17 @@ package com.gskraft.fusen.data
 
 import android.content.Context
 import android.util.Log
+import com.gskraft.fusen.ffi.DeviceOverview
 import com.gskraft.fusen.ffi.FfiException
 import com.gskraft.fusen.ffi.FusenCore
+import com.gskraft.fusen.ffi.NoteFilter
+import com.gskraft.fusen.ffi.NoteSummary
 import com.gskraft.fusen.ffi.SyncListener
 import com.gskraft.fusen.ffi.SyncStateKind
 import com.gskraft.fusen.ffi.SyncStatusInfo
 import com.gskraft.fusen.ffi.checkConnection
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,9 +31,11 @@ import kotlinx.coroutines.withContext
  */
 class FusenRepository(context: Context, private val settings: SettingsStore) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val dataDir = File(context.filesDir, "fusen").absolutePath
+    private val root = File(context.filesDir, "fusen")
     private val openLock = Mutex()
     private var core: FusenCore? = null
+    /** 開いている core のデータの場所 */
+    private var openedDir: String? = null
 
     private val _status = MutableStateFlow(
         SyncStatusInfo(SyncStateKind.NOT_CONFIGURED, null, 0u),
@@ -60,12 +66,62 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    /** FusenCore（初回に開く）。IO スレッドから呼ぶ */
+    /**
+     * データの場所はサーバーごとに分ける（filesDir/fusen/servers/<URL のハッシュ>/）。
+     * 別のサーバーにつなぎ替えたときに、前のサーバーの付箋や受付番号が混ざらないようにするため（D-026）
+     */
+    private fun dataDirFor(url: String): String {
+        val normalized = url.trim().trimEnd('/').lowercase()
+        if (normalized.isEmpty()) return File(root, "local").absolutePath
+        val hash = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+            .take(8).joinToString("") { "%02x".format(it) }
+        return File(File(root, "servers"), hash).absolutePath
+    }
+
+    /**
+     * Phase B〜C の途中まで使っていた、サーバーで分けていない場所（filesDir/fusen/ の直下）を消す。
+     * Android ではまだ付箋を編集できなかったので、未送信の版はなく、中身はサーバーから取り直せる
+     */
+    private fun removeLegacyData() {
+        listOf("fusen.db", "fusen.db-wal", "fusen.db-shm", "blobs").map { File(root, it) }
+            .filter { it.exists() }
+            .forEach {
+                Log.i(TAG, "古いデータの場所を消します: ${it.name}")
+                it.deleteRecursively()
+            }
+    }
+
+    /** 今の設定のサーバーの FusenCore（なければ開く。サーバーが変わっていたら開き直す） */
     suspend fun core(): FusenCore = openLock.withLock {
-        core ?: withContext(Dispatchers.IO) { FusenCore.open(dataDir) }.also { core = it }
+        val dir = dataDirFor(settings.serverUrl)
+        val current = core
+        if (current != null && openedDir == dir) return@withLock current
+        withContext(Dispatchers.IO) {
+            removeLegacyData()
+            current?.let {
+                it.stopSync()
+                it.close()
+            }
+            FusenCore.open(dir)
+        }.also {
+            core = it
+            openedDir = dir
+            _changes.tryEmit(Unit)
+        }
     }
 
     suspend fun noteCount(): UInt = withContext(Dispatchers.IO) { core().noteCount() }
+
+    /** 一覧（更新が新しい順）。検索語と端末の絞り込みつき */
+    suspend fun listNotes(query: String, filter: NoteFilter): List<NoteSummary> =
+        withContext(Dispatchers.IO) { core().listNotes(query, filter) }
+
+    /** ごみ箱の付箋 */
+    suspend fun listTrash(): List<NoteSummary> = withContext(Dispatchers.IO) { core().listTrash() }
+
+    /** 絞り込みのチップに出す端末 */
+    suspend fun deviceOverview(): DeviceOverview =
+        withContext(Dispatchers.IO) { core().deviceOverview() }
 
     /** 前面に来た: 同期を始める（設定が空なら「未設定」になる） */
     fun onForeground() {

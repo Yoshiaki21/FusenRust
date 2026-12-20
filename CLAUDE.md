@@ -99,9 +99,12 @@
 | Android から使う API（UniFFI の窓口。Store・同期・接続の確認） | `crates/fusen-ffi/src/`（`core.rs` が `FusenCore`、`sync.rs` が `SyncListener`。生成先のパッケージは `uniffi.toml`） |
 | Android の TLS（webpki-roots）と User-Agent | `crates/fusen-client/src/tls.rs`, `lib.rs` の `set_user_agent` |
 | Android の Gradle（Rust のビルド `cargoNdk`・バインディング生成 `uniffiBindgen`・署名） | `android/app/build.gradle.kts`（版は `android/gradle/libs.versions.toml`） |
-| Android: FFI の呼び出し口（IO スレッド・同期の開始と停止・イベント） | `android/app/src/main/java/com/gskraft/fusen/data/FusenRepository.kt` |
+| Android: FFI の呼び出し口（IO スレッド・同期の開始と停止・イベント・サーバーごとのデータの場所） | `android/app/src/main/java/com/gskraft/fusen/data/FusenRepository.kt`（データは `filesDir/fusen/servers/<URL のハッシュ>/`。D-026） |
 | Android: 設定（URL・Keystore で暗号化したトークン） | `android/app/src/main/java/com/gskraft/fusen/data/SettingsStore.kt` |
-| Android: 画面・ViewModel | `android/app/src/main/java/com/gskraft/fusen/ui/`（`MainScreen.kt`, `MainViewModel.kt`）、前面/背面での同期の開始と停止は `FusenApplication.kt` |
+| Android: ドロワーと画面の切り替え | `android/app/src/main/java/com/gskraft/fusen/ui/FusenApp.kt`（前面/背面での同期の開始と停止は `FusenApplication.kt`） |
+| Android: 一覧（検索バー・端末の絞り込みチップ・カード・グリッド） | `android/.../ui/notes/`（`NotesScreen.kt`, `NoteCard.kt`, `NoteGrid.kt`, `NotesViewModel.kt`）。カードの抜粋は core の `excerpt.rs`、一覧の API は `crates/fusen-ffi/src/notes.rs` |
+| Android: ごみ箱・設定の画面 | `android/.../ui/trash/TrashScreen.kt`, `ui/settings/` |
+| Android: 付箋の色（ライト / ダーク）・端末バッジの色 | `android/.../ui/theme/NoteColors.kt`（D-026）。アイコンは `res/drawable/ic_*.xml`（Material Symbols） |
 | アプリのアイコン（Windows の ico・KDE の hicolor の PNG） | `icon/`（Windows は `crates/fusen-desktop/build.rs` で exe に埋め込む。Linux は `linux_kde.rs` が include_bytes して書き出し、管理画面用に `~/.local/share/applications/fusen-rust-manager.desktop` も書く。D-005） |
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
@@ -187,7 +190,8 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - 開発 PC: 8080 は llama サーバーが使用中。テスト用の fusen-server はユーザーの podman の `fusen-server` コンテナ（Quadlet、127.0.0.1:9090）。試験で同名のコンテナ（`fusen-server` / `fusen-caddy`）を起動・削除しない。試験用は別の名前・ポートで動かす
 - Android の開発はコンテナ（SDK・NDK・adb 入り）で行い、ホストに SDK を入れない。実機はワイヤレスデバッグ。コンテナからホストの podman のテスト用サーバー（127.0.0.1:9090）には届かないので、試験はコンテナ内のサーバー＋`adb reverse`
 - Android の通信は Rust（reqwest / tungstenite）なので、Android の network security config は効かない
-- 本番のドメインは AAAA（IPv6）だけ。端末の Wi-Fi に IPv6 の既定の経路がないと本番に届かない（D-025）
+- 本番のドメインは AAAA（IPv6）だけ。端末の Wi-Fi に IPv6 の既定の経路がないと本番に届かない（D-025。モバイル回線では届く）
+- Android のアイコンは material-icons-extended を入れず、使う分だけ Material Symbols のベクターを `res/drawable/` に置く（APK が大きくなるため。D-026）
 - 試験でアプリを起動するときは `--profile` を使い、`~/.local/share/fusen-rust` 本体（ユーザーの実データ）は消さない
 - 付箋を隠すキー（D-022）: Windows は `RegisterHotKey`、KDE は KGlobalAccel の D-Bus に `NoAutoloading` で直接登録する（KWin の `registerShortcut` は KDE が覚えたキーが優先されて設定の変更が効かない）。KDE は終了時に `setInactive` でキーを放す
 - 編集中の付箋は、フォーカスが外れると保存して編集を終える。編集中に押すボタン・一覧はフォーカスを取らない div で作り、押下で `prevent_default` を呼ぶ（gpui-component の Button・PopupMenu はフォーカスを取る。D-023）

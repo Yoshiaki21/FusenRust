@@ -31,6 +31,21 @@ class SettingsStore(context: Context) {
             }
         }
 
+    /** 一覧の端末の絞り込みで選んでいる端末キー（アプリを閉じても覚えておく。docs/android-spec.md 7.2） */
+    var filterDeviceKeys: Set<String>
+        get() = prefs.getStringSet(KEY_FILTER_DEVICES, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit { putStringSet(KEY_FILTER_DEVICES, value) }
+
+    /** 一覧の絞り込みで「どこにも貼っていない」を選んでいるか */
+    var filterUnplaced: Boolean
+        get() = prefs.getBoolean(KEY_FILTER_UNPLACED, false)
+        set(value) = prefs.edit { putBoolean(KEY_FILTER_UNPLACED, value) }
+
+    /** 一覧をグリッドで出すか（false ならリスト） */
+    var gridLayout: Boolean
+        get() = prefs.getBoolean(KEY_GRID, true)
+        set(value) = prefs.edit { putBoolean(KEY_GRID, value) }
+
     /** 画面に出すトークン（先頭だけ） */
     fun maskedToken(): String {
         val t = token
@@ -73,6 +88,9 @@ class SettingsStore(context: Context) {
     private companion object {
         const val KEY_URL = "server_url"
         const val KEY_TOKEN = "token_encrypted"
+        const val KEY_FILTER_DEVICES = "filter_device_keys"
+        const val KEY_FILTER_UNPLACED = "filter_unplaced"
+        const val KEY_GRID = "grid_layout"
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "fusen_token_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
