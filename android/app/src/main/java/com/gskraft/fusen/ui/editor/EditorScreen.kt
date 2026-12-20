@@ -81,6 +81,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gskraft.fusen.R
 import com.gskraft.fusen.ffi.AttachmentInfo
 import com.gskraft.fusen.ffi.SnippetKind
+import com.gskraft.fusen.ui.history.HistoryScreen
 import com.gskraft.fusen.ui.notes.DeviceDot
 import com.gskraft.fusen.ui.theme.DeviceColors
 import com.gskraft.fusen.ui.theme.LocalDarkTheme
@@ -131,6 +132,15 @@ fun EditorScreen(vm: EditorViewModel, onClosed: () -> Unit) {
             Body(vm, ui, fg, Modifier.weight(1f))
             BottomBar(vm, ui, fg)
         }
+    }
+    val id = ui.id
+    if (ui.showHistory && id != null) {
+        HistoryScreen(
+            vm.repository,
+            id,
+            onClose = { vm.closeHistory(reverted = false) },
+            onReverted = { vm.closeHistory(reverted = true) },
+        )
     }
 }
 
@@ -502,6 +512,16 @@ private fun BottomBar(vm: EditorViewModel, ui: EditorUi, fg: Color) {
                         onClick = {
                             more = false
                             showAttachments = true
+                        },
+                    )
+                }
+                if (ui.id != null) {
+                    DropdownMenuItem(
+                        text = { Text("履歴") },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                        onClick = {
+                            more = false
+                            vm.openHistory()
                         },
                     )
                 }

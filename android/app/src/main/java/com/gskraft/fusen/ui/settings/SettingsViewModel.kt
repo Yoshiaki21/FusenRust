@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.gskraft.fusen.FusenApplication
 import com.gskraft.fusen.data.FusenRepository
 import com.gskraft.fusen.data.SettingsStore
+import com.gskraft.fusen.data.ThemeMode
 import com.gskraft.fusen.ffi.SyncStatusInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,18 +25,30 @@ data class SettingsUiState(
     val savedToken: String = "",
     val checking: Boolean = false,
     val checkResult: String? = null,
+    val deviceName: String = "",
+    val maxAttachmentMb: Int = 500,
+    val prefetchWifiOnly: Boolean = true,
+    val grid: Boolean = true,
 )
 
-/** 設定（Phase C では接続先だけ。残りは Phase F。docs/android-spec.md 7.8） */
+/** 設定（docs/android-spec.md 7.8） */
 class SettingsViewModel(
     private val repo: FusenRepository,
     private val settings: SettingsStore,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(
-        SettingsUiState(serverUrl = settings.serverUrl, savedToken = settings.maskedToken()),
+        SettingsUiState(
+            serverUrl = settings.serverUrl,
+            savedToken = settings.maskedToken(),
+            deviceName = settings.deviceName,
+            maxAttachmentMb = settings.maxAttachmentMb,
+            prefetchWifiOnly = settings.prefetchWifiOnly,
+            grid = settings.gridLayout,
+        ),
     )
     val ui: StateFlow<SettingsUiState> = _ui.asStateFlow()
     val status: StateFlow<SyncStatusInfo> = repo.status
+    val theme: StateFlow<ThemeMode> = settings.theme
 
     init {
         viewModelScope.launch {
@@ -67,6 +80,37 @@ class SettingsViewModel(
     }
 
     fun syncNow() = repo.syncNow()
+
+    fun setTheme(mode: ThemeMode) = settings.setTheme(mode)
+
+    fun setDeviceName(name: String) {
+        settings.deviceName = name
+        _ui.update { it.copy(deviceName = name) }
+    }
+
+    /** 添付の上限（MB）。1 以上の数のときだけ保存する */
+    fun setMaxAttachmentMb(mb: Int) {
+        if (mb < 1) return
+        settings.maxAttachmentMb = mb
+        _ui.update { it.copy(maxAttachmentMb = mb) }
+        repo.applyOptions()
+    }
+
+    fun setPrefetchWifiOnly(on: Boolean) {
+        settings.prefetchWifiOnly = on
+        _ui.update { it.copy(prefetchWifiOnly = on) }
+        repo.applyOptions()
+    }
+
+    fun setGrid(grid: Boolean) {
+        settings.gridLayout = grid
+        _ui.update { it.copy(grid = grid) }
+    }
+
+    /** 一覧のボタンで変えたときも合わせる */
+    init {
+        viewModelScope.launch { settings.grid.collect { g -> _ui.update { it.copy(grid = g) } } }
+    }
 
     object Factory : ViewModelProvider.Factory by viewModelFactory({
         initializer {

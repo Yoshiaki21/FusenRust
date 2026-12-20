@@ -10,6 +10,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.DrawerValue
@@ -51,6 +56,9 @@ import com.gskraft.fusen.ui.settings.SettingsViewModel
 import com.gskraft.fusen.ui.trash.TrashScreen
 import com.gskraft.fusen.ui.trash.TrashViewModel
 import kotlinx.coroutines.launch
+
+/** 一覧と編集画面を左右に並べる画面の幅（Fold の内側・タブレット） */
+private val TWO_PANE_MIN_WIDTH = 700.dp
 
 /** ドロワーの行き先（docs/android-spec.md 7.1） */
 enum class Destination(val label: String, val icon: Int) {
@@ -94,7 +102,10 @@ fun FusenApp(onShareDone: () -> Unit = {}) {
     // 開いている編集画面（Fold の開閉などで Activity が作り直されても残す）
     var editor by rememberSaveable(stateSaver = EditorSession.Saver) { mutableStateOf<EditorSession?>(null) }
     var seq by rememberSaveable { mutableIntStateOf(0) }
+    // 開いている編集画面の ViewModel（左右 2 列で別の付箋を開くとき、前の付箋を保存するため）
+    var editorVm by remember { mutableStateOf<EditorViewModel?>(null) }
     val openEditor: (EditorArgs) -> Unit = { args ->
+        editorVm?.close()
         seq += 1
         editor = EditorSession(seq, args)
     }
@@ -141,55 +152,80 @@ fun FusenApp(onShareDone: () -> Unit = {}) {
     // 一覧以外では戻るで一覧へ
     BackHandler(enabled = editor == null && dest != Destination.Notes && !drawer.isOpen) { dest = Destination.Notes }
 
-    // 編集画面は一覧の上に重ねる（閉じたとき一覧のスクロール位置が残るように）
+    // 編集画面は一覧の上に重ねる（閉じたとき一覧のスクロール位置が残るように）。
+    // 幅の広い画面（Fold の内側・タブレット）では一覧の右に並べる
     // 添付の画像は repository から読む（本文の整形表示・カード）
     CompositionLocalProvider(LocalImageLoader provides app.repository::image) {
-        Box(Modifier.fillMaxSize()) {
-            ModalNavigationDrawer(
-                drawerState = drawer,
-                drawerContent = {
-                    ModalDrawerSheet {
-                        Text(
-                            "FusenRust",
-                            style = MaterialTheme.typography.titleLarge,
-                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
-                        )
-                        Destination.entries.forEach { d ->
-                            NavigationDrawerItem(
-                                label = { Text(d.label) },
-                                icon = { Icon(painterResource(d.icon), contentDescription = null) },
-                                selected = d == dest,
-                                onClick = {
-                                    dest = d
-                                    scope.launch { drawer.close() }
-                                },
-                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                            )
-                        }
-                    }
-                },
-            ) {
-                when (dest) {
-                    Destination.Notes -> NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer, openEditor)
-                    Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
-                    Destination.Settings -> SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
-                }
-            }
-            editor?.let { session ->
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val twoPane = maxWidth >= TWO_PANE_MIN_WIDTH
+            val editorPane: @Composable (EditorSession) -> Unit = { session ->
                 val vm: EditorViewModel = viewModel(
                     key = "editor:${session.seq}",
                     factory = viewModelFactory {
                         initializer { EditorViewModel(app.repository, app.settings, session.args) }
                     },
                 )
+                SideEffect { editorVm = vm }
                 EditorScreen(vm, onClosed = {
-                    editor = null
+                    if (editor?.seq == session.seq) {
+                        editor = null
+                        editorVm = null
+                    }
                     if (session.seq == shareSeq) {
                         shareSeq = -1
                         onShareDone()
                     }
                 })
             }
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    ModalNavigationDrawer(
+                        drawerState = drawer,
+                        drawerContent = {
+                            ModalDrawerSheet {
+                                Text(
+                                    "FusenRust",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 20.dp),
+                                )
+                                Text(
+                                    app.settings.deviceName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 4.dp, bottom = 16.dp),
+                                )
+                                Destination.entries.forEach { d ->
+                                    NavigationDrawerItem(
+                                        label = { Text(d.label) },
+                                        icon = { Icon(painterResource(d.icon), contentDescription = null) },
+                                        selected = d == dest,
+                                        onClick = {
+                                            dest = d
+                                            scope.launch { drawer.close() }
+                                        },
+                                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                                    )
+                                }
+                            }
+                        },
+                    ) {
+                        when (dest) {
+                            Destination.Notes ->
+                                NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer, openEditor)
+                            Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
+                            Destination.Settings ->
+                                SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
+                        }
+                    }
+                }
+                if (twoPane) {
+                    editor?.let { session ->
+                        VerticalDivider()
+                        Box(Modifier.weight(1f)) { key(session.seq) { editorPane(session) } }
+                    }
+                }
+            }
+            if (!twoPane) editor?.let { session -> key(session.seq) { editorPane(session) } }
             if (sharing) {
                 Box(
                     Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f)),

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -18,6 +19,8 @@ import com.gskraft.fusen.ffi.FusenCore
 import com.gskraft.fusen.ffi.NoteDetail
 import com.gskraft.fusen.ffi.NoteFilter
 import com.gskraft.fusen.ffi.NoteSummary
+import com.gskraft.fusen.ffi.PurgeResult
+import com.gskraft.fusen.ffi.RevisionInfo
 import com.gskraft.fusen.ffi.SyncListener
 import com.gskraft.fusen.ffi.SyncStateKind
 import com.gskraft.fusen.ffi.SyncStatusInfo
@@ -53,7 +56,7 @@ class FusenRepository(private val context: Context, private val settings: Settin
     private var openedDir: String? = null
 
     private val _status = MutableStateFlow(
-        SyncStatusInfo(SyncStateKind.NOT_CONFIGURED, null, 0u),
+        SyncStatusInfo(SyncStateKind.NOT_CONFIGURED, null, 0u, null, null),
     )
     /** 同期の状態 */
     val status: StateFlow<SyncStatusInfo> = _status
@@ -122,7 +125,7 @@ class FusenRepository(private val context: Context, private val settings: Settin
                 it.stopSync()
                 it.close()
             }
-            FusenCore.open(dir)
+            FusenCore.open(dir).also { it.setMaxAttachmentMb(settings.maxAttachmentMb.toULong()) }
         }.also {
             core = it
             openedDir = dir
@@ -309,18 +312,72 @@ class FusenRepository(private val context: Context, private val settings: Settin
     suspend fun deviceOverview(): DeviceOverview =
         withContext(Dispatchers.IO) { core().deviceOverview() }
 
+    /** 前面にあって WebSocket で同期しているか（バックグラウンドの定期実行はその間は何もしない） */
+    @Volatile
+    private var foreground = false
+
     /** 前面に来た: 同期を始める（設定が空なら「未設定」になる） */
     fun onForeground() {
+        foreground = true
         scope.launch {
-            runCatching { core().startSync(settings.serverUrl, settings.token, listener) }
+            runCatching { core().startSync(settings.serverUrl, settings.token, prefetchAllowed(), listener) }
                 .onFailure { Log.e(TAG, "同期を始められません", it) }
         }
     }
 
     /** バックグラウンドに回った: WebSocket を切る（常駐しない） */
     fun onBackground() {
+        foreground = false
         scope.launch { core?.stopSync() }
     }
+
+    /** 画像を先に取得してよいか（設定が「Wi-Fi のときだけ」なら、従量制でない回線のときだけ） */
+    private fun prefetchAllowed(): Boolean {
+        if (!settings.prefetchWifiOnly) return true
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        return !cm.isActiveNetworkMetered
+    }
+
+    /**
+     * 1 回だけ同期する（WorkManager の定期実行。docs/android-spec.md 8 章）。
+     * 前面で同期している間は何もしない。失敗したら false（WorkManager に再試行させる）
+     */
+    suspend fun syncInBackground(): Boolean = withContext(Dispatchers.IO) {
+        if (foreground || settings.serverUrl.isBlank() || settings.token.isBlank()) return@withContext true
+        try {
+            val c = core()
+            val n = c.syncOnce(settings.serverUrl, settings.token, prefetchAllowed())
+            _status.value = c.syncStatus()
+            Log.i(TAG, "バックグラウンドで同期しました（変わった付箋 $n 枚）")
+            true
+        } catch (e: FfiException) {
+            Log.w(TAG, "バックグラウンドで同期できません", e)
+            core?.let { _status.value = it.syncStatus() }
+            false
+        }
+    }
+
+    /** 設定の「画像の先読み」「添付の上限」を変えた */
+    fun applyOptions() {
+        scope.launch {
+            core().setMaxAttachmentMb(settings.maxAttachmentMb.toULong())
+            if (foreground) onForeground()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 履歴・ごみ箱（docs/android-spec.md 7.6・7.7）
+    // ------------------------------------------------------------------
+
+    suspend fun history(id: String): List<RevisionInfo> = io { history(id) }
+
+    /** 過去の版に戻す（revert 版を作る） */
+    suspend fun revert(id: String, rev: Long) = changed { revertNote(id, rev) }
+
+    /** ごみ箱の付箋を完全に削除する（未送信の版がある付箋は残す） */
+    suspend fun purge(ids: List<String>): PurgeResult = changed { purgeNotes(ids) }
+
+    suspend fun emptyTrash(): PurgeResult = changed { emptyTrash() }
 
     /** 設定を保存して接続し直す */
     fun applySettings(url: String, token: String) {

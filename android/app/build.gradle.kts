@@ -189,6 +189,7 @@ dependencies {
     implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.work.runtime)
     // UniFFI のバインディングが使う（aar 版は Android 用の libjnidispatch.so を含む）
     implementation("${libs.jna.get()}@aar")
     debugImplementation(libs.compose.ui.tooling)

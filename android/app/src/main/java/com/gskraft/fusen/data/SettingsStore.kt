@@ -1,6 +1,7 @@
 package com.gskraft.fusen.data
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -10,6 +11,20 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** テーマの選び方 */
+enum class ThemeMode(val key: String, val label: String) {
+    System("system", "システム"),
+    Light("light", "ライト"),
+    Dark("dark", "ダーク"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?) = entries.firstOrNull { it.key == key } ?: System
+    }
+}
 
 /**
  * 設定の保存。トークンは Android Keystore の鍵（AES-GCM）で暗号化して保存する（docs/android-spec.md 7.8）。
@@ -69,10 +84,40 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_FILTER_UNPLACED, false)
         set(value) = prefs.edit { putBoolean(KEY_FILTER_UNPLACED, value) }
 
-    /** 一覧をグリッドで出すか（false ならリスト） */
+    private val _grid = MutableStateFlow(prefs.getBoolean(KEY_GRID, true))
+    /** 一覧をグリッドで出すか（false ならリスト。一覧のボタンと設定の両方で変える） */
+    val grid: StateFlow<Boolean> = _grid
+
     var gridLayout: Boolean
-        get() = prefs.getBoolean(KEY_GRID, true)
-        set(value) = prefs.edit { putBoolean(KEY_GRID, value) }
+        get() = _grid.value
+        set(value) {
+            prefs.edit { putBoolean(KEY_GRID, value) }
+            _grid.value = value
+        }
+
+    private val _theme = MutableStateFlow(ThemeMode.fromKey(prefs.getString(KEY_THEME, null)))
+    /** テーマ（システムに合わせる / ライト / ダーク） */
+    val theme: StateFlow<ThemeMode> = _theme
+
+    fun setTheme(mode: ThemeMode) {
+        prefs.edit { putString(KEY_THEME, mode.key) }
+        _theme.value = mode
+    }
+
+    /** 画像の先読みを Wi-Fi（従量制でない回線）のときだけにするか */
+    var prefetchWifiOnly: Boolean
+        get() = prefs.getBoolean(KEY_PREFETCH_WIFI, true)
+        set(value) = prefs.edit { putBoolean(KEY_PREFETCH_WIFI, value) }
+
+    /** 添付 1 ファイルの上限（MB。デスクトップの既定と同じ 500） */
+    var maxAttachmentMb: Int
+        get() = prefs.getInt(KEY_MAX_ATTACHMENT, DEFAULT_MAX_ATTACHMENT_MB)
+        set(value) = prefs.edit { putInt(KEY_MAX_ATTACHMENT, value) }
+
+    /** この端末の名前（表示用。サーバーの端末名はトークンを発行したときの名前） */
+    var deviceName: String
+        get() = prefs.getString(KEY_DEVICE_NAME, null) ?: Build.MODEL
+        set(value) = prefs.edit { putString(KEY_DEVICE_NAME, value.trim()) }
 
     /**
      * まだ版を作っていない新しい付箋の下書き（「タイトル\u0000本文」）。
@@ -128,6 +173,11 @@ class SettingsStore(context: Context) {
         const val KEY_FILTER_UNPLACED = "filter_unplaced"
         const val KEY_GRID = "grid_layout"
         const val KEY_NEW_DRAFT = "new_note_draft"
+        const val KEY_THEME = "theme"
+        const val KEY_PREFETCH_WIFI = "prefetch_wifi_only"
+        const val KEY_MAX_ATTACHMENT = "max_attachment_mb"
+        const val KEY_DEVICE_NAME = "device_name"
+        const val DEFAULT_MAX_ATTACHMENT_MB = 500
         const val KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "fusen_token_key"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

@@ -6,6 +6,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.gskraft.fusen.data.FusenRepository
 import com.gskraft.fusen.data.SettingsStore
+import com.gskraft.fusen.sync.SyncWorker
 
 /** アプリ全体で 1 つの状態（Rust の FusenCore と設定）を持つ */
 class FusenApplication : Application() {
@@ -23,5 +24,7 @@ class FusenApplication : Application() {
             override fun onStart(owner: LifecycleOwner) = repository.onForeground()
             override fun onStop(owner: LifecycleOwner) = repository.onBackground()
         })
+        // バックグラウンドでは WorkManager で 15 分ごとに 1 回同期する
+        SyncWorker.schedule(this)
     }
 }

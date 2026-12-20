@@ -58,6 +58,7 @@ data class EditorUi(
     val attachments: List<AttachmentInfo> = emptyList(),
     /** 添付を取り込み中 */
     val busy: Boolean = false,
+    val showHistory: Boolean = false,
     val closed: Boolean = false,
     val error: String? = null,
 )
@@ -164,6 +165,28 @@ class EditorViewModel(
             _ui.update { it.copy(editing = false, remoteUpdated = false) }
             reload(keepFields = false)
         }
+    }
+
+    /** 履歴の画面で使う */
+    val repository: FusenRepository get() = repo
+
+    /** 履歴を開く前に、編集中なら保存して整形表示に戻す */
+    fun openHistory() {
+        viewModelScope.launch {
+            if (_ui.value.editing) {
+                save()
+                draftJob?.cancel()
+                _ui.update { it.copy(editing = false, remoteUpdated = false) }
+                reload(keepFields = false)
+            }
+            _ui.update { it.copy(showHistory = true) }
+        }
+    }
+
+    /** 履歴を閉じる。版を戻したら読み直す */
+    fun closeHistory(reverted: Boolean) {
+        _ui.update { it.copy(showHistory = false) }
+        if (reverted) viewModelScope.launch { reload(keepFields = false) }
     }
 
     /** 閉じる（保存してから） */

@@ -69,6 +69,9 @@ class NotesViewModel(
         viewModelScope.launch {
             merge(reloadRequests.debounce(150), repo.changes).collectLatest { load() }
         }
+        viewModelScope.launch {
+            settings.grid.collect { g -> _ui.update { it.copy(grid = g) } }
+        }
     }
 
     private suspend fun load() {
@@ -123,9 +126,7 @@ class NotesViewModel(
     }
 
     fun toggleLayout() {
-        val grid = !_ui.value.grid
-        settings.gridLayout = grid
-        _ui.update { it.copy(grid = grid) }
+        settings.gridLayout = !_ui.value.grid
     }
 
     /** 下に引っ張った: 今すぐ同期し、結果が届くか少し経ったら印を消す */
