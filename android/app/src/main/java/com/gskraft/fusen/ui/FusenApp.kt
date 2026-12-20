@@ -1,5 +1,13 @@
 package com.gskraft.fusen.ui
 
+import android.widget.Toast
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.background
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,7 +86,7 @@ data class EditorSession(val seq: Int, val args: EditorArgs) {
 
 /** アプリ全体: ドロワーと画面の切り替え */
 @Composable
-fun FusenApp() {
+fun FusenApp(onShareDone: () -> Unit = {}) {
     var dest by rememberSaveable { mutableStateOf(Destination.Notes) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -91,10 +99,35 @@ fun FusenApp() {
         editor = EditorSession(seq, args)
     }
 
-    // 起動時に下書きが残っていたら、その付箋を編集状態で開き直す（spec.md 4.2）
     val app = LocalContext.current.applicationContext as FusenApplication
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // 共有から作った付箋の編集画面（閉じたら共有したアプリに戻る）
+    var shareSeq by rememberSaveable { mutableIntStateOf(-1) }
+    var sharing by remember { mutableStateOf(false) }
+    // 他のアプリの「共有」で受け取ったものを付箋にして開く（docs/android-spec.md 7.5）。
+    // 前面の Activity だけが受け取る（共有したアプリのタスクに別の Activity ができることがあるため）
     LaunchedEffect(Unit) {
-        if (editor != null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            app.repository.pendingShare.collect { share ->
+                if (share == null || !app.repository.pendingShare.compareAndSet(share, null)) return@collect
+                sharing = true
+                try {
+                    val id = app.repository.createFromShare(share)
+                    openEditor(EditorArgs(id, startEditing = false))
+                    shareSeq = seq
+                } catch (e: Exception) {
+                    Toast.makeText(context, "付箋にできません: ${e.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    sharing = false
+                }
+            }
+        }
+    }
+
+    // 起動時に下書きが残っていたら、その付箋を編集状態で開き直す（spec.md 4.2）
+    LaunchedEffect(Unit) {
+        if (editor != null || app.repository.pendingShare.value != null) return@LaunchedEffect
         app.settings.newNoteDraft?.let { d ->
             val (t, c) = d.split(EditorViewModel.DRAFT_SEPARATOR, limit = 2).let { it[0] to it.getOrElse(1) { "" } }
             openEditor(EditorArgs(null, initialTitle = t, initialContent = c))
@@ -149,7 +182,19 @@ fun FusenApp() {
                         initializer { EditorViewModel(app.repository, app.settings, session.args) }
                     },
                 )
-                EditorScreen(vm, onClosed = { editor = null })
+                EditorScreen(vm, onClosed = {
+                    editor = null
+                    if (session.seq == shareSeq) {
+                        shareSeq = -1
+                        onShareDone()
+                    }
+                })
+            }
+            if (sharing) {
+                Box(
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.4f)),
+                    contentAlignment = Alignment.Center,
+                ) { CircularProgressIndicator() }
             }
         }
     }

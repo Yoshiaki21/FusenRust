@@ -60,6 +60,8 @@ fun MarkdownView(
     modifier: Modifier = Modifier,
     /** 画像をタップした（`attachment://` の URL） */
     onImageClick: ((String) -> Unit)? = null,
+    /** 画像を長押しした（`attachment://` の URL） */
+    onImageLongClick: ((String) -> Unit)? = null,
 ) {
     val body = MaterialTheme.typography.bodyLarge.copy(color = fg)
     val link = MaterialTheme.colorScheme.primary
@@ -101,6 +103,7 @@ fun MarkdownView(
                     imageMaxPx(),
                     fg,
                     onClick = onImageClick?.let { f -> { f(b.url) } },
+                    onLongClick = onImageLongClick?.let { f -> { f(b.url) } },
                 )
             }
         }

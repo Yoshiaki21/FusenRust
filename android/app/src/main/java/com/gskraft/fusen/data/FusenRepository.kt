@@ -37,6 +37,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+/** 他のアプリの「共有」で受け取ったもの */
+data class SharedContent(val subject: String?, val text: String?, val uris: List<Uri>)
+
 /**
  * Rust の FusenCore への窓口。FFI の呼び出しは必ず Dispatchers.IO で行う（docs/android-spec.md 6.1）。
  * データは filesDir/fusen/（fusen.db と blobs/）。
@@ -188,7 +191,12 @@ class FusenRepository(private val context: Context, private val settings: Settin
                         ?: throw IllegalStateException("ファイルを開けません")
                     input.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
                 }
-                core().importAttachment(noteId, tmp.absolutePath, name)
+                core().importAttachment(noteId, tmp.absolutePath, name).also {
+                    // カメラで撮ってもらった写真（自分の FileProvider の camera/）は取り込んだら要らない
+                    if (uri.authority == "${context.packageName}.files" && uri.pathSegments.firstOrNull() == "camera") {
+                        uri.lastPathSegment?.let { File(File(context.cacheDir, "camera"), it).delete() }
+                    }
+                }
             } finally {
                 tmp.delete()
             }
@@ -205,6 +213,36 @@ class FusenRepository(private val context: Context, private val settings: Settin
         changed { attachToNote(noteId, attachmentId) }
 
     suspend fun attachments(noteId: String): List<AttachmentInfo> = io { attachments(noteId) }
+
+    /** 添付を付箋から外す（本文の参照も消す。detach 版を作る） */
+    suspend fun detachAttachment(noteId: String, attachmentId: String) =
+        changed { detachAttachment(noteId, attachmentId) }
+
+    /** 添付の実体を、SAF で選んだ場所（content:// の URI）に書き出す。なければサーバーから取得する */
+    suspend fun saveAttachmentTo(info: AttachmentInfo, target: Uri) = withContext(Dispatchers.IO) {
+        val src = File(core().fetchAttachment(info.id))
+        val out = context.contentResolver.openOutputStream(target)
+            ?: throw IllegalStateException("書き込み先を開けません")
+        out.use { o -> src.inputStream().use { it.copyTo(o) } }
+    }
+
+    /**
+     * 他のアプリの「共有」から新しい付箋を作る（docs/android-spec.md 7.5）。
+     * 文字は本文に、ファイルは添付にして本文の末尾に参照を足す。作った付箋の ID を返す
+     */
+    suspend fun createFromShare(share: SharedContent): String {
+        val title = share.subject?.trim().orEmpty()
+        val text = share.text?.trim().orEmpty()
+        val id = createNote(title, text, "yellow", false)
+        if (share.uris.isEmpty()) return id
+        val refs = share.uris.mapIndexed { i, uri -> importUri(id, uri, "shared-${i + 1}").reference }
+        val content = (listOf(text).filter { it.isNotEmpty() } + refs).joinToString("\n\n") + "\n"
+        saveNote(id, title, content, getNote(id).rev)
+        return id
+    }
+
+    /** 共有で受け取ったもの（MainActivity が入れ、FusenApp が付箋にする） */
+    val pendingShare = MutableStateFlow<SharedContent?>(null)
 
     /** 添付 1 つ（メタデータがまだ届いていなければ null） */
     suspend fun attachment(attachmentId: String): AttachmentInfo? = io { attachment(attachmentId) }
@@ -244,6 +282,16 @@ class FusenRepository(private val context: Context, private val settings: Settin
                 "image/png"
         } else {
             File(dir, name).also { if (!it.exists()) src.copyTo(it) } to info.mime
+        }
+    }
+
+    init {
+        // 前回までに残ったカメラの写真・開くためのコピーを消す（1 日以上前のもの）
+        scope.launch {
+            val limit = System.currentTimeMillis() - CACHE_KEEP_MS
+            listOf("camera", "open", "import").map { File(context.cacheDir, it) }.forEach { dir ->
+                dir.listFiles()?.filter { it.lastModified() < limit }?.forEach { it.deleteRecursively() }
+            }
         }
     }
 
@@ -304,5 +352,7 @@ class FusenRepository(private val context: Context, private val settings: Settin
         const val JPEG_QUALITY = 90
         /** JXL を開くときに PNG にする大きさの上限（ピクセル） */
         const val OPEN_JXL_MAX_PX = 4096
+        /** キャッシュの一時ファイルを残す時間 */
+        const val CACHE_KEEP_MS = 24 * 60 * 60 * 1000L
     }
 }

@@ -2,7 +2,7 @@ package com.gskraft.fusen.ui.editor
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +49,7 @@ fun AttachmentImage(
     crop: Boolean = false,
     height: Dp = 160.dp,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val loader = LocalImageLoader.current
     val id = url.removePrefix(SCHEME).takeIf { url.startsWith(SCHEME) }
@@ -63,7 +64,13 @@ fun AttachmentImage(
             contentScale = if (crop) ContentScale.Crop else ContentScale.FillWidth,
             // カードの上部（crop）はカードの角で切り抜かれるので、画像の角は丸めない
             modifier = (if (crop) modifier.fillMaxWidth().height(height) else modifier.fillMaxWidth().clip(shape))
-                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+                .then(
+                    if (onClick != null || onLongClick != null) {
+                        Modifier.combinedClickable(onClick = { onClick?.invoke() }, onLongClick = onLongClick)
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         ImageState.Loading -> Box(
             modifier.fillMaxWidth().height(height).clip(shape).background(fg.copy(alpha = 0.08f)),

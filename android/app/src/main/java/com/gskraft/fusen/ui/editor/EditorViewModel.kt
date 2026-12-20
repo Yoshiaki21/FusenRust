@@ -245,6 +245,21 @@ class EditorViewModel(
         }
     }
 
+    /** 添付を付箋から外す（本文の参照も消す）。編集中なら入力欄の参照も消す */
+    fun detach(a: AttachmentInfo) {
+        val id = _ui.value.id ?: return
+        if (_ui.value.editing) {
+            val pattern = Regex("!?\\[[^\\]]*\\]\\(attachment://${Regex.escape(a.id)}\\)\\n?")
+            val text = content.text.toString()
+            val replaced = pattern.replace(text, "")
+            if (replaced != text) content.setTextAndPlaceCursorAtEnd(replaced)
+        }
+        viewModelScope.launch {
+            attempt { repo.detachAttachment(id, a.id) }
+            reload()
+        }
+    }
+
     /** カーソルの位置に、1 行として参照を入れる */
     private fun insertReference(reference: String) {
         content.edit {
