@@ -234,6 +234,39 @@ fn insert_table(content: &str, selection: Range<usize>) -> SnippetEdit {
     }
 }
 
+/// 添付の参照（`![名前](attachment://…)`）を `selection` の位置に挿入する書き換えを作る。
+///
+/// - 表の行（`|` で始まる行）の中では、セルの中に書けるよう改行を足さない（D-031）
+/// - それ以外は 1 行として入れる（行の途中なら前に、後ろが行末でなければ後ろに改行を足す）
+///
+/// 挿入後はカーソルを挿入した文字の後ろに置く。
+pub fn insert_reference(content: &str, selection: Range<usize>, reference: &str) -> SnippetEdit {
+    let range = clamp(content, selection);
+    let line = &content[line_start(content, range.start)..line_end(content, range.start)];
+    let same_line = !content[range.clone()].contains('\n');
+    let text = if same_line && line.trim_start().starts_with('|') {
+        reference.to_string()
+    } else {
+        let before = if range.start > 0 && !content[..range.start].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let after = if content[range.end..].starts_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        format!("{before}{reference}{after}")
+    };
+    let caret = range.start + text.len();
+    SnippetEdit {
+        range,
+        text,
+        selection: caret..caret,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +354,51 @@ mod tests {
         // 最後の行
         let (out, _) = apply("末尾", 6..6, Snippet::Table);
         assert_eq!(out, format!("末尾\n\n{TABLE}"));
+    }
+
+    /// 参照の挿入を当てた本文（カーソルを `^` で示す）
+    fn apply_reference(content: &str, sel: Range<usize>) -> String {
+        let e = insert_reference(content, sel, "![a](attachment://x)");
+        let mut out = content.to_string();
+        out.replace_range(e.range.clone(), &e.text);
+        assert!(e.selection.is_empty());
+        out.insert(e.selection.start, '^');
+        out
+    }
+
+    #[test]
+    fn reference_is_its_own_line_outside_tables() {
+        assert_eq!(apply_reference("", 0..0), "![a](attachment://x)\n^");
+        // 行の途中: 前後に改行を足す
+        assert_eq!(
+            apply_reference("前後", 3..3),
+            "前\n![a](attachment://x)\n^後"
+        );
+        // 空行の上: 後ろの改行はそのまま使う
+        assert_eq!(
+            apply_reference("上\n\n下", 4..4),
+            "上\n![a](attachment://x)^\n下"
+        );
+        // 選んだ文字は置き換える
+        assert_eq!(apply_reference("消す\n", 0..6), "![a](attachment://x)^\n");
+    }
+
+    #[test]
+    fn reference_stays_in_table_cell() {
+        let src = "| 見出し |\n| --- |\n|  |";
+        let at = src.rfind("  ").unwrap() + 1;
+        assert_eq!(
+            apply_reference(src, at..at),
+            "| 見出し |\n| --- |\n| ![a](attachment://x)^ |"
+        );
+        // 字下げした表の行も
+        assert_eq!(
+            apply_reference("  | x |", 4..4),
+            "  | ![a](attachment://x)^x |"
+        );
+        // 表の行をまたぐ選択は 1 行として入れる
+        let src = "| a |\n| b |";
+        assert_eq!(apply_reference(src, 2..9), "| \n![a](attachment://x)\n^ |");
     }
 
     #[test]

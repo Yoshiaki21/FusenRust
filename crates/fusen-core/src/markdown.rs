@@ -46,8 +46,12 @@ pub fn is_inline_image(mime: &str) -> bool {
 
 /// 添付を本文に書くときの参照を作る。画像は `![..](..)`、それ以外は `[..](..)`。
 pub fn reference_for(meta: &AttachmentMeta) -> String {
-    // ファイル名の中の [ ] は Markdown のリンクの区切りと紛れるのでエスケープする
-    let label = meta.file_name.replace('[', "\\[").replace(']', "\\]");
+    // ファイル名の中の [ ] は Markdown のリンクの区切りと、| は表のセルの区切りと紛れるのでエスケープする
+    let label = meta
+        .file_name
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace('|', "\\|");
     if is_inline_image(&meta.mime) {
         format!("![{label}]({SCHEME}{})", meta.attachment_id)
     } else {
@@ -282,6 +286,86 @@ pub fn display_text(
     DisplayText { text, edits }
 }
 
+/// 本文に出てくる画像の場所（`image_places`）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagePlace {
+    /// 画像の URL
+    pub url: String,
+    /// 表のセルの中なら、そのセル
+    pub cell: Option<TableCell>,
+}
+
+/// 表のセルの位置
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableCell {
+    /// 本文の中で何番目の表か（0 から）
+    pub table: usize,
+    /// 表の中の行（見出しの行が 0）
+    pub row: usize,
+    /// 行の中の列
+    pub column: usize,
+    /// 表の列の数
+    pub columns: usize,
+}
+
+/// 本文に出てくる画像（`![..](..)`）を、現れた順に場所と一緒に返す。
+/// 同じ URL が何度も出てくるときは最初の 1 つだけ返す。
+///
+/// 画像を付箋に収める計算（D-020）で、表のセルの中の画像を列の幅に収めるのに使う（D-031）。
+pub fn image_places(content: &str) -> Vec<ImagePlace> {
+    let mut out = Vec::new();
+    if let Some(root) = parse_mdast(content) {
+        let mut tables = 0;
+        collect_image_places(&root, None, &mut tables, &mut out);
+    }
+    out
+}
+
+fn collect_image_places(
+    node: &Node,
+    cell: Option<TableCell>,
+    tables: &mut usize,
+    out: &mut Vec<ImagePlace>,
+) {
+    match node {
+        Node::Image(img) => {
+            if !out.iter().any(|p: &ImagePlace| p.url == img.url) {
+                out.push(ImagePlace {
+                    url: img.url.clone(),
+                    cell,
+                });
+            }
+        }
+        Node::Table(t) => {
+            let table = *tables;
+            *tables += 1;
+            let columns = t
+                .children
+                .iter()
+                .map(|r| r.children().map_or(0, |c| c.len()))
+                .max()
+                .unwrap_or(0)
+                .max(t.align.len());
+            for (row, r) in t.children.iter().enumerate() {
+                for (column, c) in r.children().into_iter().flatten().enumerate() {
+                    let here = TableCell {
+                        table,
+                        row,
+                        column,
+                        columns,
+                    };
+                    collect_image_places(c, Some(here), tables, out);
+                }
+            }
+        }
+        _ => {
+            for child in node.children().into_iter().flatten() {
+                collect_image_places(child, cell, tables, out);
+            }
+        }
+    }
+}
+
 /// 本文を Markdown の構文木にする。解析できなければ `None`。
 ///
 /// 表示に使う gpui-component の TextView（既定の設定）と同じ構文（GFM ＋ 数式）にそろえる。
@@ -441,6 +525,28 @@ mod tests {
         assert!(reference_for(&webp).starts_with("[b.webp]"));
         let odd = meta("a[1].txt", "text/plain");
         assert!(reference_for(&odd).starts_with("[a\\[1\\].txt]"));
+        let pipe = meta("a|b.png", "image/png");
+        assert!(reference_for(&pipe).starts_with("![a\\|b.png]"));
+    }
+
+    #[test]
+    fn image_places_know_table_cells() {
+        let src = "![上](u1)\n\n| a | b |\n| --- | --- |\n| ![左](u2) | x ![右](u3) |\n\n![上](u1)\n\n| c |\n| - |\n| ![別](u4) |";
+        let places = image_places(src);
+        let urls: Vec<_> = places.iter().map(|p| p.url.as_str()).collect();
+        assert_eq!(urls, ["u1", "u2", "u3", "u4"]);
+        assert_eq!(places[0].cell, None);
+        let cell = |table, row, column, columns| {
+            Some(TableCell {
+                table,
+                row,
+                column,
+                columns,
+            })
+        };
+        assert_eq!(places[1].cell, cell(0, 1, 0, 2));
+        assert_eq!(places[2].cell, cell(0, 1, 1, 2));
+        assert_eq!(places[3].cell, cell(1, 1, 0, 1));
     }
 
     #[test]
