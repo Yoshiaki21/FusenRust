@@ -1,7 +1,16 @@
 package com.gskraft.fusen.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.gskraft.fusen.ffi.AttachmentInfo
 import com.gskraft.fusen.ffi.DeviceOverview
 import com.gskraft.fusen.ffi.DraftInfo
 import com.gskraft.fusen.ffi.FfiException
@@ -15,6 +24,7 @@ import com.gskraft.fusen.ffi.SyncStatusInfo
 import com.gskraft.fusen.ffi.checkConnection
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +41,7 @@ import kotlinx.coroutines.withContext
  * Rust の FusenCore への窓口。FFI の呼び出しは必ず Dispatchers.IO で行う（docs/android-spec.md 6.1）。
  * データは filesDir/fusen/（fusen.db と blobs/）。
  */
-class FusenRepository(context: Context, private val settings: SettingsStore) {
+class FusenRepository(private val context: Context, private val settings: SettingsStore) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val root = File(context.filesDir, "fusen")
     private val openLock = Mutex()
@@ -153,6 +163,84 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
 
     suspend fun drafts(): List<DraftInfo> = io { drafts() }
 
+    // ------------------------------------------------------------------
+    // 添付（docs/android-spec.md 7.4）
+    // ------------------------------------------------------------------
+
+    /**
+     * 他のアプリの content:// の URI（写真の選択・カメラ・ファイルの選択）を添付として取り込む（版は作らない）。
+     * 一時ファイルにコピーしてから Rust に渡す（大きなファイルをバイト列で渡さないため）
+     */
+    suspend fun importUri(noteId: String, uri: Uri, fallbackName: String): AttachmentInfo =
+        withContext(Dispatchers.IO) {
+            var name = displayName(uri) ?: fallbackName
+            val dir = File(context.cacheDir, "import").apply { mkdirs() }
+            val tmp = File(dir, UUID.randomUUID().toString())
+            try {
+                val type = context.contentResolver.getType(uri)
+                if (type in CONVERT_TO_JPEG) {
+                    // デスクトップと Android の本文で表示できる形式（PNG / JPEG / JXL）にそろえる
+                    val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
+                    tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+                    name = name.substringBeforeLast('.') + ".jpg"
+                } else {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("ファイルを開けません")
+                    input.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+                }
+                core().importAttachment(noteId, tmp.absolutePath, name)
+            } finally {
+                tmp.delete()
+            }
+        }
+
+    /** URI の表示名（ファイル名） */
+    private fun displayName(uri: Uri): String? =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            ?.takeIf { it.isNotBlank() }
+
+    /** 取り込んだ添付を付箋の末尾に付ける（整形表示中。attach 版を作る） */
+    suspend fun attachToNote(noteId: String, attachmentId: String) =
+        changed { attachToNote(noteId, attachmentId) }
+
+    suspend fun attachments(noteId: String): List<AttachmentInfo> = io { attachments(noteId) }
+
+    /** 縮小した画像（メモリにも少し覚える）。実体がなければサーバーから取得する。読めなければ null */
+    suspend fun image(attachmentId: String, maxPx: Int): ImageBitmap? {
+        val key = "$attachmentId@$maxPx"
+        images.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            try {
+                val c = core()
+                val path = c.imagePreview(attachmentId, maxPx.toUInt()) ?: run {
+                    c.fetchAttachment(attachmentId)
+                    c.imagePreview(attachmentId, maxPx.toUInt())
+                } ?: return@withContext null
+                BitmapFactory.decodeFile(path)?.asImageBitmap()?.also { images.put(key, it) }
+            } catch (e: FfiException) {
+                Log.w(TAG, "画像を表示できません: $attachmentId", e)
+                null
+            }
+        }
+    }
+
+    /**
+     * 添付を他のアプリで開くためのファイル（キャッシュに元の名前でコピーする。FileProvider で渡す）。
+     * 実体がなければサーバーから取得する
+     */
+    suspend fun fileForOpening(info: AttachmentInfo): File = withContext(Dispatchers.IO) {
+        val src = File(core().fetchAttachment(info.id))
+        val dir = File(File(context.cacheDir, "open"), info.id).apply { mkdirs() }
+        val name = info.fileName.replace('/', '_').ifBlank { "file" }
+        File(dir, name).also { if (!it.exists()) src.copyTo(it) }
+    }
+
+    /** 縮小した画像のメモリ上のキャッシュ（バイト数で数える） */
+    private val images = object : LruCache<String, ImageBitmap>(IMAGE_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+
     private suspend fun <T> io(f: FusenCore.() -> T): T = withContext(Dispatchers.IO) { core().f() }
 
     /** 付箋を変える呼び出し（終わったら一覧に読み直しを知らせる） */
@@ -199,5 +287,9 @@ class FusenRepository(context: Context, private val settings: SettingsStore) {
 
     private companion object {
         const val TAG = "FusenRepository"
+        const val IMAGE_CACHE_BYTES = 32 * 1024 * 1024
+        /** 本文に表示できない画像の形式（JPEG に変換してから添付する） */
+        val CONVERT_TO_JPEG = setOf("image/heic", "image/heif", "image/avif", "image/webp")
+        const val JPEG_QUALITY = 90
     }
 }

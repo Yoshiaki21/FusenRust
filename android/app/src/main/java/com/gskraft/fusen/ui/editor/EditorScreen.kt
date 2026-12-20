@@ -2,6 +2,27 @@ package com.gskraft.fusen.ui.editor
 
 import android.content.Intent
 import android.text.format.DateUtils
+import android.text.format.Formatter
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.content.FileProvider
+import com.gskraft.fusen.FusenApplication
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -99,6 +120,7 @@ fun EditorScreen(vm: EditorViewModel, onClosed: () -> Unit) {
                     }
                 }
             }
+            if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             ui.error?.let {
                 Text(
                     it,
@@ -240,7 +262,69 @@ private fun Body(vm: EditorViewModel, ui: EditorUi, fg: Color, modifier: Modifie
                 MarkdownView(ui.blocks, fg, vm::toggleTask)
             }
         }
+        AttachmentChips(ui, vm.content.text.toString(), fg)
         Spacer(Modifier.size(24.dp))
+    }
+}
+
+/**
+ * 本文の下の添付のチップ（本文に画像として出ていないもの。docs/android-spec.md 7.4）。
+ * タップで他のアプリで開く（実体がなければ取得してから）
+ */
+@Composable
+private fun AttachmentChips(ui: EditorUi, content: String, fg: Color) {
+    val chips = ui.attachments.filter { !(it.isImage && content.contains("attachment://${it.id}")) }
+    if (chips.isEmpty()) return
+    val context = LocalContext.current
+    val app = context.applicationContext as FusenApplication
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf<String?>(null) }
+    FlowRow(
+        Modifier.fillMaxWidth().padding(top = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        chips.forEach { a ->
+            AssistChip(
+                onClick = {
+                    if (opening != null) return@AssistChip
+                    opening = a.id
+                    scope.launch {
+                        try {
+                            val file = app.repository.fileForOpening(a)
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+                            val view = Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(uri, a.mime)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(Intent.createChooser(view, a.fileName))
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "開けません: ${e.message}", Toast.LENGTH_LONG).show()
+                        } finally {
+                            opening = null
+                        }
+                    }
+                },
+                label = {
+                    Text(
+                        "${a.fileName}（${Formatter.formatShortFileSize(context, a.size.toLong())}）",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                leadingIcon = {
+                    if (opening == a.id) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            painterResource(if (a.isImage) R.drawable.ic_image else R.drawable.ic_attach_file),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                },
+                colors = AssistChipDefaults.assistChipColors(labelColor = fg, leadingIconContentColor = fg),
+            )
+        }
     }
 }
 
@@ -250,12 +334,57 @@ private fun BottomBar(vm: EditorViewModel, ui: EditorUi, fg: Color) {
     var palette by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    // 写真を選ぶ（Photo Picker。権限は要らない）
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.addAttachment(uri, "image.jpg")
+    }
+    // カメラで撮る（キャッシュの camera/ に書いてもらう。CAMERA の権限は宣言しないので要らない）
+    var cameraFile by rememberSaveable { mutableStateOf<String?>(null) }
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = cameraFile?.let(::File)
+        if (ok && f != null && f.length() > 0) {
+            vm.addAttachment(FileProvider.getUriForFile(context, "${context.packageName}.files", f), f.name)
+        }
+    }
+    // ファイルを選ぶ（SAF）
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.addAttachment(uri, "file")
+    }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Box {
             IconButton(onClick = { plusMenu = true }) {
                 Icon(painterResource(R.drawable.ic_add), contentDescription = "挿入")
             }
             DropdownMenu(expanded = plusMenu, onDismissRequest = { plusMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("画像を挿入") },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_image), contentDescription = null) },
+                    onClick = {
+                        plusMenu = false
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("写真を撮る") },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_photo_camera), contentDescription = null) },
+                    onClick = {
+                        plusMenu = false
+                        val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+                        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                        val f = File(dir, "IMG_$stamp.jpg")
+                        cameraFile = f.absolutePath
+                        takePicture.launch(FileProvider.getUriForFile(context, "${context.packageName}.files", f))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("ファイルを添付") },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_attach_file), contentDescription = null) },
+                    onClick = {
+                        plusMenu = false
+                        pickFile.launch(arrayOf("*/*"))
+                    },
+                )
+                HorizontalDivider()
                 listOf(
                     Triple("チェックボックス", R.drawable.ic_check_box, SnippetKind.CHECKBOX),
                     Triple("箇条書き", R.drawable.ic_format_list_bulleted, SnippetKind.BULLET),

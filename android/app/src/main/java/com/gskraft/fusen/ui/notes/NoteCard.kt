@@ -35,6 +35,7 @@ import com.gskraft.fusen.R
 import com.gskraft.fusen.ffi.CardLine
 import com.gskraft.fusen.ffi.LineKind
 import com.gskraft.fusen.ffi.NoteSummary
+import com.gskraft.fusen.ui.editor.AttachmentImage
 import com.gskraft.fusen.ui.theme.DeviceColors
 import com.gskraft.fusen.ui.theme.LocalDarkTheme
 import com.gskraft.fusen.ui.theme.NoteColors
@@ -47,6 +48,9 @@ data class DeviceBadge(val name: String, val color: Color)
 private const val MAX_BADGES = 4
 
 /** 一覧の 1 枚（docs/android-spec.md 7.2 のカード） */
+/** カードの画像の縮小の上限（ピクセル） */
+private const val CARD_IMAGE_PX = 720
+
 @Composable
 fun NoteCard(
     note: NoteSummary,
@@ -80,6 +84,10 @@ fun NoteCard(
             contentColor = fg,
         ),
     ) {
+        // 本文の最初の画像（カードの上部に切り抜いて出す。docs/android-spec.md 7.2）
+        note.firstImage?.let { id ->
+            AttachmentImage("attachment://$id", "", CARD_IMAGE_PX, fg, crop = true, height = 140.dp)
+        }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (note.title.isNotEmpty() || note.conflict) {
                 Row(verticalAlignment = Alignment.Top) {

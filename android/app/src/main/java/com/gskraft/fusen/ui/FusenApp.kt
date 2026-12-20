@@ -9,6 +9,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import com.gskraft.fusen.ui.editor.LocalImageLoader
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
@@ -107,45 +109,48 @@ fun FusenApp() {
     BackHandler(enabled = editor == null && dest != Destination.Notes && !drawer.isOpen) { dest = Destination.Notes }
 
     // 編集画面は一覧の上に重ねる（閉じたとき一覧のスクロール位置が残るように）
-    Box(Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawer,
-            drawerContent = {
-                ModalDrawerSheet {
-                    Text(
-                        "FusenRust",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
-                    )
-                    Destination.entries.forEach { d ->
-                        NavigationDrawerItem(
-                            label = { Text(d.label) },
-                            icon = { Icon(painterResource(d.icon), contentDescription = null) },
-                            selected = d == dest,
-                            onClick = {
-                                dest = d
-                                scope.launch { drawer.close() }
-                            },
-                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+    // 添付の画像は repository から読む（本文の整形表示・カード）
+    CompositionLocalProvider(LocalImageLoader provides app.repository::image) {
+        Box(Modifier.fillMaxSize()) {
+            ModalNavigationDrawer(
+                drawerState = drawer,
+                drawerContent = {
+                    ModalDrawerSheet {
+                        Text(
+                            "FusenRust",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
                         )
+                        Destination.entries.forEach { d ->
+                            NavigationDrawerItem(
+                                label = { Text(d.label) },
+                                icon = { Icon(painterResource(d.icon), contentDescription = null) },
+                                selected = d == dest,
+                                onClick = {
+                                    dest = d
+                                    scope.launch { drawer.close() }
+                                },
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                            )
+                        }
                     }
-                }
-            },
-        ) {
-            when (dest) {
-                Destination.Notes -> NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer, openEditor)
-                Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
-                Destination.Settings -> SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
-            }
-        }
-        editor?.let { session ->
-            val vm: EditorViewModel = viewModel(
-                key = "editor:${session.seq}",
-                factory = viewModelFactory {
-                    initializer { EditorViewModel(app.repository, app.settings, session.args) }
                 },
-            )
-            EditorScreen(vm, onClosed = { editor = null })
+            ) {
+                when (dest) {
+                    Destination.Notes -> NotesScreen(viewModel(factory = NotesViewModel.Factory), openDrawer, openEditor)
+                    Destination.Trash -> TrashScreen(viewModel(factory = TrashViewModel.Factory), openDrawer)
+                    Destination.Settings -> SettingsScreen(viewModel(factory = SettingsViewModel.Factory), openDrawer)
+                }
+            }
+            editor?.let { session ->
+                val vm: EditorViewModel = viewModel(
+                    key = "editor:${session.seq}",
+                    factory = viewModelFactory {
+                        initializer { EditorViewModel(app.repository, app.settings, session.args) }
+                    },
+                )
+                EditorScreen(vm, onClosed = { editor = null })
+            }
         }
     }
 }

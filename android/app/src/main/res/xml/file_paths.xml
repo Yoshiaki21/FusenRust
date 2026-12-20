@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider で他のアプリに渡すファイル（カメラの書き込み先・添付を開くときのコピー）。どちらもキャッシュの中 -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+    <cache-path name="open" path="open/" />
+</paths>

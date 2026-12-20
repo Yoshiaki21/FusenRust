@@ -37,6 +37,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -92,14 +93,17 @@ fun MarkdownView(
                 )
                 is MdBlock.Table -> Table(b.rows, body, fg, link)
                 MdBlock.Rule -> HorizontalDivider(color = fg.copy(alpha = 0.35f))
-                // 画像の表示は Phase E。今は説明の文字を出す
-                is MdBlock.Image -> Text(
-                    "🖼 ${b.alt.ifEmpty { "画像" }}",
-                    style = body.copy(color = fg.copy(alpha = 0.7f)),
-                )
+                is MdBlock.Image -> AttachmentImage(b.url, b.alt, imageMaxPx(), fg)
             }
         }
     }
+}
+
+/** 本文の画像の縮小の上限（画面の幅のピクセル。大きな写真をそのまま持たない） */
+@Composable
+private fun imageMaxPx(): Int {
+    val w = LocalWindowInfo.current.containerSize.width
+    return w.coerceIn(480, 2048)
 }
 
 @Composable

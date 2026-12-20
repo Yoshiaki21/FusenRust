@@ -1,5 +1,6 @@
 package com.gskraft.fusen.ui.editor
 
+import android.net.Uri
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.TextRange
@@ -7,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gskraft.fusen.data.FusenRepository
 import com.gskraft.fusen.data.SettingsStore
+import com.gskraft.fusen.ffi.AttachmentInfo
 import com.gskraft.fusen.ffi.DeviceSummary
 import com.gskraft.fusen.ffi.MdBlock
 import com.gskraft.fusen.ffi.SnippetKind
@@ -52,6 +54,10 @@ data class EditorUi(
     val conflict: Boolean = false,
     /** 編集中に他の端末で更新された（内容は上書きしない。spec.md 4.4） */
     val remoteUpdated: Boolean = false,
+    /** 付箋に付いている添付 */
+    val attachments: List<AttachmentInfo> = emptyList(),
+    /** 添付を取り込み中 */
+    val busy: Boolean = false,
     val closed: Boolean = false,
     val error: String? = null,
 )
@@ -123,6 +129,7 @@ class EditorViewModel(
                 if (baseRev == null || !_ui.value.editing) baseRev = n.rev
                 val blocks = withContext(Dispatchers.IO) { renderMarkdown(n.content) }
                 val devices = runCatching { repo.deviceOverview().devices }.getOrDefault(emptyList())
+                val attachments = runCatching { repo.attachments(id) }.getOrDefault(emptyList())
                 _ui.update {
                     it.copy(
                         loaded = true,
@@ -131,6 +138,7 @@ class EditorViewModel(
                         deviceKeys = n.deviceKeys,
                         devices = devices,
                         blocks = blocks,
+                        attachments = attachments,
                         updatedAtMs = n.updatedAtMs,
                         editedHere = n.editedHere,
                         conflict = n.conflict,
@@ -183,13 +191,7 @@ class EditorViewModel(
                     settings.newNoteDraft = null
                     return@runCatching
                 }
-                val newId = repo.createNote(t, c, _ui.value.color, _ui.value.pinned)
-                settings.newNoteDraft = null
-                savedTitle = t
-                savedContent = c
-                _ui.update { it.copy(id = newId) }
-                reload(keepFields = true)
-                baseRev = repo.getNote(newId).rev
+                create(t, c)
             } else {
                 if (t == savedTitle && c == savedContent) {
                     // 何も変えていない（他の端末の変更を古い本文で上書きしない）
@@ -202,6 +204,59 @@ class EditorViewModel(
                 lastDraft = c
             }
         }.onFailure { e -> _ui.update { it.copy(error = "保存できません: ${e.message}") } }
+    }
+
+    /** 新しい付箋を今の入力で作る（saveLock の中で呼ぶ） */
+    private suspend fun create(t: String, c: String): String {
+        val newId = repo.createNote(t, c, _ui.value.color, _ui.value.pinned)
+        settings.newNoteDraft = null
+        savedTitle = t
+        savedContent = c
+        _ui.update { it.copy(id = newId) }
+        reload(keepFields = true)
+        baseRev = repo.getNote(newId).rev
+        return newId
+    }
+
+    /** 付箋の ID（新しい付箋でまだ作っていなければ、今の入力で作る。添付を付けるため） */
+    private suspend fun ensureCreated(): String = saveLock.withLock {
+        _ui.value.id ?: create(title.text.toString(), content.text.toString())
+    }
+
+    /**
+     * 「＋」メニューの写真・カメラ・ファイル（docs/android-spec.md 7.3・7.4）。
+     * 編集中ならカーソルの位置に参照を挿入し（保存のときに版に含まれる）、整形表示中なら付箋の末尾に付ける（attach 版）
+     */
+    fun addAttachment(uri: Uri, fallbackName: String) {
+        viewModelScope.launch {
+            _ui.update { it.copy(busy = true) }
+            attempt {
+                val id = ensureCreated()
+                val a = repo.importUri(id, uri, fallbackName)
+                if (_ui.value.editing) {
+                    insertReference(a.reference)
+                    _ui.update { it.copy(attachments = it.attachments.filter { x -> x.id != a.id } + a) }
+                } else {
+                    repo.attachToNote(id, a.id)
+                    reload(keepFields = false)
+                }
+            }
+            _ui.update { it.copy(busy = false) }
+        }
+    }
+
+    /** カーソルの位置に、1 行として参照を入れる */
+    private fun insertReference(reference: String) {
+        content.edit {
+            val text = toString()
+            val start = selection.min
+            val end = selection.max
+            val before = if (start > 0 && text[start - 1] != '\n') "\n" else ""
+            val after = if (end < text.length && text[end] == '\n') "" else "\n"
+            val inserted = before + reference + after
+            replace(start, end, inserted)
+            selection = TextRange(start + inserted.length)
+        }
     }
 
     private fun startDraftLoop() {
