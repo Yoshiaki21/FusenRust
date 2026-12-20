@@ -100,9 +100,10 @@
 | Android の TLS（webpki-roots）と User-Agent | `crates/fusen-client/src/tls.rs`, `lib.rs` の `set_user_agent` |
 | Android の Gradle（Rust のビルド `cargoNdk`・バインディング生成 `uniffiBindgen`・署名） | `android/app/build.gradle.kts`（版は `android/gradle/libs.versions.toml`） |
 | Android: FFI の呼び出し口（IO スレッド・同期の開始と停止・イベント・サーバーごとのデータの場所） | `android/app/src/main/java/com/gskraft/fusen/data/FusenRepository.kt`（データは `filesDir/fusen/servers/<URL のハッシュ>/`。D-026） |
-| Android: 設定（URL・Keystore で暗号化したトークン） | `android/app/src/main/java/com/gskraft/fusen/data/SettingsStore.kt` |
+| Android: 設定（URL・Keystore で暗号化したトークン（URL ごと）・新しい付箋の下書き） | `android/app/src/main/java/com/gskraft/fusen/data/SettingsStore.kt` |
 | Android: ドロワーと画面の切り替え | `android/app/src/main/java/com/gskraft/fusen/ui/FusenApp.kt`（前面/背面での同期の開始と停止は `FusenApplication.kt`） |
 | Android: 一覧（検索バー・端末の絞り込みチップ・カード・グリッド） | `android/.../ui/notes/`（`NotesScreen.kt`, `NoteCard.kt`, `NoteGrid.kt`, `NotesViewModel.kt`）。カードの抜粋は core の `excerpt.rs`、一覧の API は `crates/fusen-ffi/src/notes.rs` |
+| Android: 付箋の表示・編集（整形表示・編集・下書き・ピン留め・色・＋メニュー・他端末更新の知らせ） | `android/.../ui/editor/`（`EditorScreen.kt`, `EditorViewModel.kt`, `MarkdownView.kt`）。整形表示のブロックは core の `doc.rs`、編集の API は `crates/fusen-ffi/src/edit.rs`（D-027） |
 | Android: ごみ箱・設定の画面 | `android/.../ui/trash/TrashScreen.kt`, `ui/settings/` |
 | Android: 付箋の色（ライト / ダーク）・端末バッジの色 | `android/.../ui/theme/NoteColors.kt`（D-026）。アイコンは `res/drawable/ic_*.xml`（Material Symbols） |
 | アプリのアイコン（Windows の ico・KDE の hicolor の PNG） | `icon/`（Windows は `crates/fusen-desktop/build.rs` で exe に埋め込む。Linux は `linux_kde.rs` が include_bytes して書き出し、管理画面用に `~/.local/share/applications/fusen-rust-manager.desktop` も書く。D-005） |
