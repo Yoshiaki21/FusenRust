@@ -152,6 +152,12 @@ impl Store {
 
     /// 新しい付箋を作る（最初の版は `edit`）
     pub fn create_note(&self, content: &str, color: &str) -> Result<Revision> {
+        self.create_note_titled("", content, color)
+    }
+
+    /// タイトル付きで新しい付箋を作る（Android の編集画面で、書き終えてから作るとき）
+    pub fn create_note_titled(&self, title: &str, content: &str, color: &str) -> Result<Revision> {
+        let title = normalize_title(title);
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let note_id = Uuid::now_v7();
@@ -167,7 +173,7 @@ impl Store {
             NewRevision {
                 note_id,
                 kind: RevisionKind::Edit,
-                title: String::new(),
+                title,
                 content: content.to_string(),
                 color: color.to_string(),
                 attachments: Vec::new(),
@@ -241,6 +247,21 @@ impl Store {
         attachments: Option<Vec<Uuid>>,
         base_rev: Option<i64>,
     ) -> Result<Option<Revision>> {
+        self.save_edit_titled(note_id, None, content, attachments, base_rev)
+    }
+
+    /// [`Store::save_edit`] に、同時に変えたタイトルも含める（Android の編集画面。docs/android-spec.md 7.3）。
+    ///
+    /// 本文（か添付）が変わっていれば、タイトルも含めた `edit` 版を 1 つ作る。
+    /// タイトルだけが変わっていれば `title` 版を作る。`title` が `None` ならタイトルは変えない。
+    pub fn save_edit_titled(
+        &self,
+        note_id: Uuid,
+        title: Option<&str>,
+        content: &str,
+        attachments: Option<Vec<Uuid>>,
+        base_rev: Option<i64>,
+    ) -> Result<Option<Revision>> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let head = snapshot(&tx, note_id)?;
@@ -249,9 +270,28 @@ impl Store {
             [note_id.to_string()],
         )?;
         let attachments = attachments.unwrap_or_else(|| head.attachments.clone());
+        let title = title.map_or_else(|| head.title.clone(), normalize_title);
         if head.content == content && head.attachments == attachments {
+            if title == head.title {
+                tx.commit()?;
+                return Ok(None);
+            }
+            let r = append_revision(
+                &tx,
+                self.device_id,
+                NewRevision {
+                    note_id,
+                    kind: RevisionKind::Title,
+                    title,
+                    content: head.content,
+                    color: head.color,
+                    attachments,
+                    deleted: head.deleted,
+                    base_rev: Some(head.rev),
+                },
+            )?;
             tx.commit()?;
-            return Ok(None);
+            return Ok(Some(r));
         }
         // 編集を始めた後にこの端末自身が作った版（色やタイトルの変更）しかなければ、最新の版を土台とする。
         // そうしないと、自分の変更なのにサーバーで競合の印が付いてしまう
@@ -266,7 +306,7 @@ impl Store {
             NewRevision {
                 note_id,
                 kind: RevisionKind::Edit,
-                title: head.title,
+                title,
                 content: content.to_string(),
                 color: head.color,
                 attachments,

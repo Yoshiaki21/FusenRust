@@ -517,3 +517,39 @@ fn slideshow_positions_are_kept_per_directive() {
     // 同期の対象ではない（版を作らない）
     assert_eq!(s.history(id).unwrap().len(), 1);
 }
+
+#[test]
+fn edit_with_title_makes_one_revision_and_title_only_makes_title_revision() {
+    let (_d, s) = open();
+    let r = s
+        .create_note_titled(" 買い物 ", "牛乳", color::BLUE)
+        .unwrap();
+    let id = r.note_id;
+    assert_eq!(s.note(id).unwrap().title, "買い物");
+
+    // 本文とタイトルを同時に変えると edit 版 1 つ
+    s.save_draft(id, "牛乳\nパン").unwrap();
+    let e = s
+        .save_edit_titled(id, Some("買い物リスト"), "牛乳\nパン", None, Some(r.rev))
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.kind, RevisionKind::Edit);
+    assert_eq!(e.title, "買い物リスト");
+    assert!(s.drafts().unwrap().is_empty());
+
+    // タイトルだけなら title 版
+    let t = s
+        .save_edit_titled(id, Some("リスト"), "牛乳\nパン", None, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.kind, RevisionKind::Title);
+    assert_eq!(t.content, "牛乳\nパン");
+
+    // 何も変わらなければ作らない
+    assert!(
+        s.save_edit_titled(id, Some("リスト"), "牛乳\nパン", None, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(s.history(id).unwrap().len(), 3);
+}
