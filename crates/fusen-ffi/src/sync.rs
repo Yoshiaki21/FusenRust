@@ -33,21 +33,30 @@ pub struct SyncStatusInfo {
     pub message: Option<String>,
     /// 未送信の版の数
     pub pending: u32,
+    /// 最後に同期できた時刻（エポックからのミリ秒）
+    pub last_synced_ms: Option<i64>,
+    /// 最後のエラー（つながった後も残す）
+    pub last_error: Option<String>,
 }
 
-impl From<&SyncStatus> for SyncStatusInfo {
-    fn from(s: &SyncStatus) -> Self {
+impl SyncStatusInfo {
+    /// 同期サービスの状態を反映する（最後の同期の時刻・最後のエラーは前の値を引き継ぐ）
+    fn update(&mut self, s: &SyncStatus) {
         let (state, message) = match &s.state {
             SyncState::NotConfigured => (SyncStateKind::NotConfigured, None),
             SyncState::Connecting => (SyncStateKind::Connecting, None),
             SyncState::Connected => (SyncStateKind::Connected, None),
             SyncState::Offline(m) => (SyncStateKind::Offline, Some(m.clone())),
         };
-        Self {
-            state,
-            message,
-            pending: s.pending as u32,
+        if state == SyncStateKind::Connected {
+            self.last_synced_ms = Some(chrono::Utc::now().timestamp_millis());
         }
+        if let Some(m) = &message {
+            self.last_error = Some(m.clone());
+        }
+        self.state = state;
+        self.message = message;
+        self.pending = s.pending as u32;
     }
 }
 
@@ -63,8 +72,11 @@ pub(crate) fn forward_events(
             while let Ok(ev) = rx.recv_blocking() {
                 match ev {
                     SyncEvent::Status(s) => {
-                        let info = SyncStatusInfo::from(&s);
-                        *last_status.lock().unwrap_or_else(|e| e.into_inner()) = info.clone();
+                        let info = {
+                            let mut last = last_status.lock().unwrap_or_else(|e| e.into_inner());
+                            last.update(&s);
+                            last.clone()
+                        };
                         listener.on_status(info);
                     }
                     SyncEvent::RemoteChanges { changed, new } => listener.on_notes_changed(

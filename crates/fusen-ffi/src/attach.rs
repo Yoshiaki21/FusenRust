@@ -14,9 +14,6 @@ use crate::FusenCore;
 use crate::edit::parse_id;
 use crate::error::FfiError;
 
-/// 1 ファイルの上限（デスクトップの既定と同じ 500 MB）
-pub const MAX_ATTACHMENT_BYTES: u64 = 500 * 1024 * 1024;
-
 /// 縮小した画像のキャッシュの置き場所（データの場所の下）
 const PREVIEW_DIR: &str = "previews";
 
@@ -73,7 +70,8 @@ impl FusenCore {
             parse_id(&note_id)?,
             Path::new(&path),
             &file_name,
-            MAX_ATTACHMENT_BYTES,
+            self.max_attachment_bytes
+                .load(std::sync::atomic::Ordering::Relaxed),
         )?;
         Ok(self.info(&meta))
     }

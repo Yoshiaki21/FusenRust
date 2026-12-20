@@ -10,6 +10,7 @@ mod attach;
 mod core;
 mod edit;
 mod error;
+mod history;
 mod notes;
 mod sync;
 
@@ -17,6 +18,7 @@ pub use crate::core::FusenCore;
 pub use attach::AttachmentInfo;
 pub use edit::{DraftInfo, MdBlock, MdMarker, MdSpan, NoteDetail, SnippetKind, SnippetResult};
 pub use error::FfiError;
+pub use history::{PurgeResult, RevisionInfo, RevisionKindInfo};
 pub use notes::{CardLine, DeviceOverview, DeviceSummary, LineKind, NoteFilter, NoteSummary};
 pub use sync::{SyncListener, SyncStateKind, SyncStatusInfo};
 
