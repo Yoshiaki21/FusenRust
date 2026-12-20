@@ -115,24 +115,38 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// 段落。中の画像はそれぞれ画像のブロックにし、前後の文は別の段落に分ける
+    /// （画像を改行だけで続けて書くと 1 つの段落になるため。デスクトップの TextView も画像を並べて出す）
+    fn paragraph(&mut self, children: &[Node]) {
+        let mut rest = children;
+        loop {
+            let split = rest.iter().position(|n| matches!(n, Node::Image(_)));
+            let text = &rest[..split.unwrap_or(rest.len())];
+            let spans = inline_spans(text);
+            // 画像の前後の改行だけの部分は出さない
+            if spans.iter().any(|s| !s.text.trim().is_empty()) {
+                self.out.push(Block::Paragraph {
+                    spans: trim_breaks(spans),
+                });
+            }
+            let Some(i) = split else { break };
+            if let Node::Image(img) = &rest[i] {
+                self.out.push(Block::Image {
+                    url: img.url.clone(),
+                    alt: img.alt.clone(),
+                });
+            }
+            rest = &rest[i + 1..];
+        }
+    }
+
     fn block(&mut self, n: &Node, depth: u8) {
         match n {
             Node::Heading(h) => self.out.push(Block::Heading {
                 level: h.depth,
                 spans: inline_spans(&h.children),
             }),
-            Node::Paragraph(p) => {
-                if let [Node::Image(img)] = p.children.as_slice() {
-                    self.out.push(Block::Image {
-                        url: img.url.clone(),
-                        alt: img.alt.clone(),
-                    });
-                } else {
-                    self.out.push(Block::Paragraph {
-                        spans: inline_spans(&p.children),
-                    });
-                }
-            }
+            Node::Paragraph(p) => self.paragraph(&p.children),
             Node::List(list) => {
                 let mut number = list.start.unwrap_or(1);
                 for item in &list.children {
@@ -241,6 +255,18 @@ impl Builder<'_> {
 }
 
 /// 段落などの中身を飾り付きの文字の列にする
+/// 先頭と末尾の改行を除く（画像で分けた段落の端に残る改行）
+fn trim_breaks(mut spans: Vec<Span>) -> Vec<Span> {
+    if let Some(first) = spans.first_mut() {
+        first.text = first.text.trim_start_matches('\n').to_string();
+    }
+    if let Some(last) = spans.last_mut() {
+        last.text = last.text.trim_end_matches('\n').to_string();
+    }
+    spans.retain(|s| !s.text.is_empty());
+    spans
+}
+
 fn inline_spans(nodes: &[Node]) -> Vec<Span> {
     let mut out = Vec::new();
     for n in nodes {
@@ -292,7 +318,7 @@ fn inline(n: &Node, style: &Span, out: &mut Vec<Span>) {
             },
         ),
         Node::Html(h) => push(&h.value, out, style),
-        // 段落の中の画像は説明の文字にする（画像の表示は段落に画像だけのとき）
+        // 見出しやリストの中の画像は説明の文字にする（段落の中の画像は画像のブロックに分ける）
         Node::Image(img) => push(&img.alt, out, style),
         Node::Strong(s) => children(
             &s.children,
@@ -434,5 +460,26 @@ mod tests {
     fn text_followed_by_dashes_is_a_rule_not_a_heading() {
         let b = blocks("文\n---\n次");
         assert!(b.contains(&Block::Rule), "{b:?}");
+    }
+
+    #[test]
+    fn images_in_one_paragraph_become_separate_blocks() {
+        let a = "attachment://00000000-0000-7000-8000-000000000001";
+        let b = "attachment://00000000-0000-7000-8000-000000000002";
+        let out = blocks(&format!("前の文\n![a]({a})\n![b]({b})\n後の文\n"));
+        let kinds: Vec<String> = out
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph { spans } => {
+                    format!(
+                        "p:{}",
+                        spans.iter().map(|s| s.text.as_str()).collect::<String>()
+                    )
+                }
+                Block::Image { alt, .. } => format!("img:{alt}"),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["p:前の文", "img:a", "img:b", "p:後の文"]);
     }
 }
