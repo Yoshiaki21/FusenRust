@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fusen_core::markdown::{self, SCHEME};
+use fusen_core::markdown::{self, ImagePlace, SCHEME, TableCell};
 use fusen_core::slideshow::SlideSource;
 use fusen_core::snippet::{self, Snippet};
 use fusen_core::{AttachmentMeta, NoteSnapshot, Placement};
@@ -23,8 +23,10 @@ use gpui_kit::component::{
     input::{Editor, EditorState, Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     notification::Notification,
-    text::{MarkdownNode, MarkdownParseContext, TextView, markdown_ast},
+    text::{MarkdownNode, MarkdownParseContext, markdown_ast},
 };
+// 枠線・表の色を変えられる gpui-base の TextView を使う（component の TextView の書式には枠線の色がない。D-031）
+use gpui_kit::base::{TextView, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -68,6 +70,20 @@ const NEXTCLOUD_RETRY: Duration = Duration::from_secs(60);
 
 /// 本文の画像を付箋に収めるとき、これより低くは縮めない（論理ピクセル。D-020）
 const MIN_IMAGE_HEIGHT: f32 = 48.0;
+/// 表のセルの左右の余白と区切り線の幅（論理ピクセル。gpui-base の表の `px_3` と 1px の線）
+const TABLE_CELL_PAD_X: f32 = 25.0;
+/// 表の外枠の左右の線の幅
+const TABLE_FRAME_X: f32 = 2.0;
+
+/// 「＋」メニューの項目
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InsertItem {
+    /// 画像・ファイルを選んで添付し、カーソルの位置に参照を挿入する
+    /// （gpui のファイルを選ぶ画面は種類で絞れないので、Android の「画像を挿入」「ファイルを添付」を 1 つにまとめる）
+    Attach,
+    /// Markdown の挿入（D-023）
+    Snippet(Snippet),
+}
 
 /// 編集の状態
 struct EditSession {
@@ -87,6 +103,10 @@ pub struct NoteWindow {
     display: Option<markdown::DisplayText>,
     /// 付箋に収めるために画像に指定している幅（画像の URL → 論理ピクセル）。空なら縮めていない（D-020）
     image_widths: HashMap<String, u32>,
+    /// 本文に出てくる画像とその場所（表のセルか。D-031）。本文を読んだときに作る
+    image_places: Vec<ImagePlace>,
+    /// 「＋」メニューから画像・ファイルを選んでいる（選ぶ画面にフォーカスが移っても編集を終えない）
+    choosing_files: bool,
     /// 整形表示のスクロール（表示の高さを測るのに使う）
     body_scroll: ScrollHandle,
     /// 前回の描画で測った本文の大きさ
@@ -130,7 +150,11 @@ impl NoteWindow {
 
         let subscriptions = vec![
             // 編集中にフォーカスが外れたら保存して整形表示に戻す
-            cx.on_blur(&editor_focus, window, |this, _, cx| this.finish_editing(cx)),
+            cx.on_blur(&editor_focus, window, |this, _, cx| {
+                if !this.choosing_files {
+                    this.finish_editing(cx)
+                }
+            }),
             // タイトル: Enter かフォーカスが外れたら確定する
             cx.subscribe(&title_input, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -142,8 +166,10 @@ impl NoteWindow {
                 if window.is_window_active() {
                     return;
                 }
-                this.commit_title(cx);
-                this.finish_editing(cx);
+                if !this.choosing_files {
+                    this.commit_title(cx);
+                    this.finish_editing(cx);
+                }
                 if std::mem::take(&mut this.temporarily_raised) {
                     app::apply_layer(cx, this.note_id, this.always_on_top);
                 }
@@ -182,6 +208,8 @@ impl NoteWindow {
             snapshot: None,
             display: None,
             image_widths: HashMap::new(),
+            image_places: Vec::new(),
+            choosing_files: false,
             body_scroll: ScrollHandle::new(),
             last_measure: None,
             scale_factor: window.scale_factor(),
@@ -218,6 +246,7 @@ impl NoteWindow {
         match store.note(self.note_id) {
             Ok(n) => {
                 self.attachments = store.attachments_of(&n).unwrap_or_default();
+                self.image_places = markdown::image_places(&n.content);
                 self.snapshot = Some(n);
                 self.sync_slideshows(cx);
                 self.rebuild_display();
@@ -704,6 +733,7 @@ impl NoteWindow {
                         key: key.clone(),
                         width: 100_000.0,
                         height: 100_000.0 * ah as f32 / aw as f32,
+                        cell: None,
                     });
                     match &config.source {
                         _ if !show.is_empty() => SlideView::Frame {
@@ -950,6 +980,44 @@ impl NoteWindow {
         .detach();
     }
 
+    /// 編集中の「＋」メニューから画像・ファイルを選んで、カーソルの位置に挿入する。
+    /// 選ぶ画面にフォーカスが移っても編集を終えず、閉じたら本文の入力欄に戻す
+    fn choose_files_to_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_menu_open = false;
+        if self.editing.is_none() {
+            return;
+        }
+        self.choosing_files = true;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("挿入".into()),
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(e)) => {
+                    tracing::warn!("ファイルを選べません: {e}");
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.choosing_files = false;
+                if this.editing.is_none() {
+                    return;
+                }
+                this.editor.update(cx, |state, cx| state.focus(window, cx));
+                if !paths.is_empty() {
+                    this.attach_paths(paths, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------------
     // 添付
     // ------------------------------------------------------------------
@@ -1026,8 +1094,14 @@ impl NoteWindow {
             if let Some(session) = &mut self.editing {
                 session.attachments.push(meta.attachment_id);
                 if add_reference {
+                    // カーソルの位置に入れる。表の行の中なら改行を足さずにセルの中へ（D-031）
                     self.editor.update(cx, |state, cx| {
-                        state.insert(format!("{reference}\n"), window, cx);
+                        let text = state.value().to_string();
+                        let edit =
+                            snippet::insert_reference(&text, state.selected_range(), &reference);
+                        state.set_selected_range(edit.range, cx);
+                        state.replace(edit.text, window, cx);
+                        state.set_selected_range(edit.selection, cx);
                     });
                 }
             } else {
@@ -1352,10 +1426,27 @@ impl NoteWindow {
     /// 「＋」を押すと出る一覧（付箋の右上、バーの下に重ねる）
     fn render_insert_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = [
-            (Snippet::Checkbox, Lucide::SquareCheck, "チェックボックス"),
-            (Snippet::Bullet, Lucide::List, "箇条書き"),
-            (Snippet::Numbered, Lucide::ListOrdered, "番号付きリスト"),
-            (Snippet::Table, Lucide::Table, "表"),
+            (
+                InsertItem::Attach,
+                Lucide::ImagePlus,
+                "画像・ファイルを挿入",
+            ),
+            (
+                InsertItem::Snippet(Snippet::Checkbox),
+                Lucide::SquareCheck,
+                "チェックボックス",
+            ),
+            (
+                InsertItem::Snippet(Snippet::Bullet),
+                Lucide::List,
+                "箇条書き",
+            ),
+            (
+                InsertItem::Snippet(Snippet::Numbered),
+                Lucide::ListOrdered,
+                "番号付きリスト",
+            ),
+            (InsertItem::Snippet(Snippet::Table), Lucide::Table, "表"),
         ];
         div()
             .id("insert-menu")
@@ -1378,7 +1469,7 @@ impl NoteWindow {
                     cx.notify();
                 }
             }))
-            .children(items.into_iter().map(|(kind, icon, label)| {
+            .children(items.into_iter().map(|(item, icon, label)| {
                 div()
                     .id(label)
                     .flex()
@@ -1389,6 +1480,10 @@ impl NoteWindow {
                     .py_1()
                     .cursor_pointer()
                     .hover(|s| s.bg(rgba(0x0000000f)))
+                    // 添付と Markdown の挿入の間に区切り線
+                    .when(item == InsertItem::Snippet(Snippet::Checkbox), |d| {
+                        d.border_t_1().border_color(rgba(0x0000001a))
+                    })
                     .child(Icon::from(icon).xsmall())
                     .child(label)
                     .on_mouse_down(
@@ -1396,7 +1491,10 @@ impl NoteWindow {
                         cx.listener(move |this, _, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            this.insert_snippet(kind, window, cx);
+                            match item {
+                                InsertItem::Snippet(kind) => this.insert_snippet(kind, window, cx),
+                                InsertItem::Attach => this.choose_files_to_insert(window, cx),
+                            }
                         }),
                     )
             }))
@@ -1485,15 +1583,18 @@ impl NoteWindow {
         }
 
         // 付箋に収める計算に使う画像（本文に出てくる順。読み込みが終わったものだけ）
-        let mut fit_images: Vec<FitImage> = markdown::extract_attachment_refs(&n.content)
-            .into_iter()
-            .filter_map(|id| {
-                let size = images.get(&id.to_string())?.size(0);
+        let mut fit_images: Vec<FitImage> = self
+            .image_places
+            .iter()
+            .filter_map(|place| {
+                let key = place.url.strip_prefix(SCHEME)?;
+                let size = images.get(key)?.size(0);
                 let (w, h) = (size.width.0 as f32, size.height.0 as f32);
                 (w > 0.0 && h > 0.0).then_some(FitImage {
-                    key: format!("{SCHEME}{id}"),
+                    key: place.url.clone(),
                     width: w,
                     height: h,
+                    cell: place.cell,
                 })
             })
             .collect();
@@ -1545,6 +1646,7 @@ impl NoteWindow {
             )
             .child(
                 TextView::markdown(ElementId::Name(format!("md-{}", self.note_id).into()), text)
+                    .style(text_view_style())
                     .selectable(false)
                     .markdown_block_parser(slideshow::parse_block)
                     .markdown_block_renderer(slideshow::BLOCK_NAME, move |node, _, _| {
@@ -1762,12 +1864,47 @@ struct FitImage {
     key: String,
     width: f32,
     height: f32,
+    /// 表のセルの中の画像なら、そのセル（D-031）
+    cell: Option<TableCell>,
+}
+
+/// 画像を置ける幅。表のセルの中なら、本文の幅を列で等分した幅から余白を引いた幅（D-031）
+fn room_for(i: &FitImage, content_width: f32) -> f32 {
+    match i.cell {
+        None => content_width,
+        Some(c) => {
+            let columns = c.columns.max(1) as f32;
+            ((content_width - TABLE_FRAME_X) / columns - TABLE_CELL_PAD_X).max(1.0)
+        }
+    }
+}
+
+/// 画像の幅を `width_of` にしたときの、画像の部分の高さの合計。
+/// 表の同じ行に並ぶ画像は横に並ぶので、行の高さは一番高いセル（セルの中は縦に積む）の高さにする
+fn images_height(images: &[FitImage], width_of: impl Fn(&FitImage) -> f32) -> f32 {
+    let mut total = 0.0;
+    // (表, 行, 列) → セルの中の画像の高さの合計
+    let mut cells: HashMap<(usize, usize, usize), f32> = HashMap::new();
+    for i in images {
+        let h = width_of(i) * i.height / i.width;
+        match i.cell {
+            None => total += h,
+            Some(c) => *cells.entry((c.table, c.row, c.column)).or_default() += h,
+        }
+    }
+    let mut rows: HashMap<(usize, usize), f32> = HashMap::new();
+    for ((table, row, _), h) in cells {
+        let r = rows.entry((table, row)).or_default();
+        *r = r.max(h);
+    }
+    total + rows.values().sum::<f32>()
 }
 
 /// 本文が表示領域に収まるよう、全部の画像を同じ割合で縮めた幅を返す（D-020）。
 ///
 /// - 文字の大きさは変えない。文字の部分の高さは「本文の高さ − 今の画像の高さ」で求める
-/// - 今より大きくはしない（縮める必要がなければ空＝幅を指定しない）
+/// - 今より大きくはしない（縮める必要がなければ、表のセルに収まらない画像のほかは空＝幅を指定しない）
+/// - 表のセルの中の画像は、列の幅（本文の幅を列で等分）に収める（D-031）
 /// - 画像の高さが `MIN_IMAGE_HEIGHT` より低くなるほどは縮めない（そのときはスクロールになる）
 fn fit_image_widths(
     images: &[FitImage],
@@ -1781,33 +1918,50 @@ fn fit_image_widths(
         // まだ測れていない
         return applied.clone();
     }
-    // 幅を指定しないときの幅（付箋の幅に収まるよう縮んだ幅）
-    let natural = |i: &FitImage| i.width.min(m.content_width);
-    let height_at = |i: &FitImage, w: f32| w * i.height / i.width;
-    let shown: f32 = images
-        .iter()
-        .map(|i| {
-            let w = applied
-                .get(&i.key)
-                .map_or(natural(i), |w| (*w as f32).min(m.content_width));
-            height_at(i, w)
+    // 幅を指定しないときの幅（付箋の幅・列の幅に収まるよう縮んだ幅）
+    let natural = |i: &FitImage| i.width.min(room_for(i, m.content_width));
+    let shown = images_height(images, |i| {
+        applied.get(&i.key).map_or(natural(i), |w| {
+            (*w as f32).min(room_for(i, m.content_width))
         })
-        .sum();
-    let natural_total: f32 = images.iter().map(|i| height_at(i, natural(i))).sum();
+    });
+    let natural_total = images_height(images, natural);
     let text = m.content_height - shown;
     let mut scale = ((m.viewport_height - text) / natural_total).min(1.0);
     let lowest = images
         .iter()
-        .map(|i| height_at(i, natural(i)))
+        .map(|i| natural(i) * i.height / i.width)
         .fold(f32::INFINITY, f32::min);
     scale = scale.max((MIN_IMAGE_HEIGHT / lowest).min(1.0));
+    let width = |i: &FitImage| ((natural(i) * scale).floor() as u32).max(1);
     if scale >= 0.999 {
-        return HashMap::new();
+        // 縮めなくても収まる。表のセルより大きい画像だけ、列の幅を指定する
+        return images
+            .iter()
+            .filter(|i| i.cell.is_some() && natural(i) < i.width - 0.5)
+            .map(|i| (i.key.clone(), width(i)))
+            .collect();
     }
-    images
-        .iter()
-        .map(|i| (i.key.clone(), ((natural(i) * scale).floor() as u32).max(1)))
-        .collect()
+    images.iter().map(|i| (i.key.clone(), width(i))).collect()
+}
+
+/// 付箋の本文の整形表示の書式。表は付箋の色の上に描き、枠線は文字色を薄めた色にする（D-031）
+fn text_view_style() -> TextViewStyle {
+    let text: Hsla = rgb(palette::TEXT).into();
+    let table = StyleRefinement::default()
+        .bg(transparent_black())
+        .rounded(px(6.));
+    let code_block = StyleRefinement::default().rounded(px(6.));
+    let table_head = StyleRefinement::default()
+        .bg(palette::table_head())
+        .text_color(text);
+    TextViewStyle::default()
+        .with_foreground(text)
+        .with_muted_foreground(text.opacity(0.7))
+        .with_border(palette::border())
+        .with_code_block(code_block)
+        .with_table(table)
+        .with_table_head(table_head)
 }
 
 /// 画像の幅が変わったか。測った値の誤差で描き直しを繰り返さないよう、1px 以内の違いは同じとみなす
@@ -1836,7 +1990,11 @@ pub fn human_size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     // gpui_kit::* には gpui の test 属性マクロが含まれ、#[test] と衝突するので必要なものだけ使う
-    use super::{FitImage, FitMeasure, fit_image_widths, human_size, widths_differ};
+    use super::{
+        FitImage, FitMeasure, TABLE_CELL_PAD_X, TABLE_FRAME_X, fit_image_widths, human_size,
+        widths_differ,
+    };
+    use fusen_core::markdown::TableCell;
     use std::collections::HashMap;
     use uuid::Uuid;
 
@@ -1845,6 +2003,7 @@ mod tests {
             key: format!("attachment://{}", Uuid::now_v7()),
             width: w,
             height: h,
+            cell: None,
         }
     }
 
@@ -1892,6 +2051,63 @@ mod tests {
             ..m
         };
         assert!(fit_image_widths(&imgs, &HashMap::new(), fits).is_empty());
+    }
+
+    /// 2 列の表の 1 行目（見出しの次の行）の列 `column` に置いた画像
+    fn in_table(mut img: FitImage, column: usize) -> FitImage {
+        img.cell = Some(TableCell {
+            table: 0,
+            row: 1,
+            column,
+            columns: 2,
+        });
+        img
+    }
+
+    #[test]
+    fn table_images_fit_their_column() {
+        // 幅 402 の付箋の 2 列の表に 400x400 の画像 2 枚。列に使えるのは (402 - 2) / 2 - 25 = 175
+        let room = (402.0 - TABLE_FRAME_X) / 2.0 - TABLE_CELL_PAD_X;
+        let imgs = [
+            in_table(image(400.0, 400.0), 0),
+            in_table(image(400.0, 400.0), 1),
+        ];
+        let m = FitMeasure {
+            content_width: 402.0,
+            content_height: 50.0 + room,
+            viewport_height: 1000.0,
+        };
+        // 縦には収まるが、列の幅に縮める
+        let w = fit_image_widths(&imgs, &HashMap::new(), m);
+        assert_eq!(w[&imgs[0].key], room as u32);
+        assert_eq!(w[&imgs[1].key], room as u32);
+        // 列より小さい画像は指定しない
+        let small = [in_table(image(100.0, 100.0), 0)];
+        assert!(fit_image_widths(&small, &HashMap::new(), m).is_empty());
+    }
+
+    #[test]
+    fn table_row_height_is_the_tallest_cell() {
+        // 横に並ぶ 2 枚（高さ 175）は 1 枚分の高さとして数える。文字 50 + 175 = 225 で収まる
+        let room = (402.0 - TABLE_FRAME_X) / 2.0 - TABLE_CELL_PAD_X;
+        let imgs = [
+            in_table(image(room, room), 0),
+            in_table(image(room, room), 1),
+        ];
+        let m = FitMeasure {
+            content_width: 402.0,
+            content_height: 50.0 + room,
+            viewport_height: 50.0 + room,
+        };
+        assert!(fit_image_widths(&imgs, &HashMap::new(), m).is_empty());
+        // 表示領域が半分の画像の高さぶん足りなければ、両方を半分に縮める
+        let short = FitMeasure {
+            viewport_height: 50.0 + room / 2.0,
+            ..m
+        };
+        let w = fit_image_widths(&imgs, &HashMap::new(), short);
+        assert_eq!(w[&imgs[0].key], (room / 2.0) as u32);
+        assert_eq!(w[&imgs[1].key], (room / 2.0) as u32);
     }
 
     #[test]

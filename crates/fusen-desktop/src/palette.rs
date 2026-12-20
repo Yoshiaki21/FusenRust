@@ -13,6 +13,18 @@ pub fn rule() -> Hsla {
     c.opacity(0.35)
 }
 
+/// 本文の枠線（表・引用・コードブロック）の色（D-031）
+pub fn border() -> Hsla {
+    let c: Hsla = rgb(TEXT).into();
+    c.opacity(0.25)
+}
+
+/// 表の見出しの行の背景（付箋の色を少し暗くする。D-031）
+pub fn table_head() -> Hsla {
+    let c: Hsla = rgb(TEXT).into();
+    c.opacity(0.06)
+}
+
 /// パレットのキーと表示名・色
 pub const COLORS: &[(&str, &str, u32)] = &[
     (fusen_core::color::YELLOW, "黄", 0xfff3a8),
