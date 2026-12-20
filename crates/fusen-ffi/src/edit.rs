@@ -226,6 +226,28 @@ pub fn insert_snippet(
     }
 }
 
+/// 添付の参照をカーソルの位置に入れる書き換え。表の行の中なら改行を足さない（D-031）。位置は UTF-16
+#[uniffi::export]
+pub fn insert_reference(
+    content: String,
+    sel_start: u32,
+    sel_end: u32,
+    reference: String,
+) -> SnippetResult {
+    let start = utf16_to_byte(&content, sel_start);
+    let end = utf16_to_byte(&content, sel_end);
+    let edit = snippet::insert_reference(&content, start..end, &reference);
+    let mut after = content.clone();
+    after.replace_range(edit.range.clone(), &edit.text);
+    SnippetResult {
+        start: byte_to_utf16(&content, edit.range.start),
+        end: byte_to_utf16(&content, edit.range.end),
+        sel_start: byte_to_utf16(&after, edit.selection.start),
+        sel_end: byte_to_utf16(&after, edit.selection.end),
+        text: edit.text,
+    }
+}
+
 /// 一覧などに出す付箋の名前（タイトルがなければ本文の最初の行）
 #[uniffi::export]
 pub fn display_title(title: String, content: String) -> String {

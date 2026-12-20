@@ -12,6 +12,7 @@ import com.gskraft.fusen.ffi.AttachmentInfo
 import com.gskraft.fusen.ffi.DeviceSummary
 import com.gskraft.fusen.ffi.MdBlock
 import com.gskraft.fusen.ffi.SnippetKind
+import com.gskraft.fusen.ffi.insertReference as ffiInsertReference
 import com.gskraft.fusen.ffi.insertSnippet
 import com.gskraft.fusen.ffi.renderMarkdown
 import kotlinx.coroutines.Dispatchers
@@ -283,17 +284,14 @@ class EditorViewModel(
         }
     }
 
-    /** カーソルの位置に、1 行として参照を入れる */
+    /** カーソルの位置に参照を入れる。表の行の中なら改行を足さずにセルの中へ（D-031） */
     private fun insertReference(reference: String) {
+        val text = content.text.toString()
+        val sel = content.selection
+        val r = ffiInsertReference(text, sel.min.toUInt(), sel.max.toUInt(), reference)
         content.edit {
-            val text = toString()
-            val start = selection.min
-            val end = selection.max
-            val before = if (start > 0 && text[start - 1] != '\n') "\n" else ""
-            val after = if (end < text.length && text[end] == '\n') "" else "\n"
-            val inserted = before + reference + after
-            replace(start, end, inserted)
-            selection = TextRange(start + inserted.length)
+            replace(r.start.toInt(), r.end.toInt(), r.text)
+            selection = TextRange(r.selStart.toInt(), r.selEnd.toInt())
         }
     }
 
