@@ -66,9 +66,9 @@
 | 付箋・版・ごみ箱・revert・下書き・配置・同期の記録・完全削除と墓標 | `crates/fusen-core/src/store.rs`（`Store`。完全削除は `purge`。D-014） |
 | 端末ごとの貼ってある集合（送信待ちの印・全端末の写し・端末での絞り込み） | `crates/fusen-core/src/store/placed.rs`（D-024。送受信は `sync.rs` の `sync_placed`） |
 | 添付の実体（SHA-256・重複排除・上限） | `crates/fusen-core/src/blob.rs` |
-| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020） | `crates/fusen-core/src/markdown.rs` |
+| `attachment://` 参照の抽出・作成、一覧に出す付箋の名前（`display_title`）、表示用の本文への変換（改行を残す `with_hard_breaks`・画像の幅を指定する `display_text`。D-019, D-020）、画像が表のどのセルにあるか（`image_places`。D-031） | `crates/fusen-core/src/markdown.rs` |
 | スライドショウの命令の読み取り・添付のワイルドカード・名前の自然順 | `crates/fusen-core/src/slideshow.rs`（D-021） |
-| 編集中の「＋」メニューで挿入する文字の組み立て（チェックボックス・箇条書き・番号付きリスト・表） | `crates/fusen-core/src/snippet.rs`（D-023。メニューは `note_window.rs`） |
+| 編集中の「＋」メニューで挿入する文字の組み立て（チェックボックス・箇条書き・番号付きリスト・表）・添付の参照の挿入（表の行では改行しない） | `crates/fusen-core/src/snippet.rs`（D-023, D-031。メニューは `note_window.rs`） |
 | 同期エンジン・通信のトレイト | `crates/fusen-core/src/sync.rs`（`Transport`） |
 | 付箋の色のキー | `crates/fusen-core/src/color.rs`（表示色は desktop の `palette.rs`） |
 | core のテスト（仮サーバーでの同期を含む） | `crates/fusen-core/tests/` |
@@ -83,7 +83,7 @@
 | リバースプロキシ（compose の caddy サービスが読む。値は `.env`） | `deploy/Caddyfile`（同期は 443、管理画面は 9443。D-017） |
 | デスクトップの起動・引数・単一インスタンス | `crates/fusen-desktop/src/main.rs` |
 | アプリ全体の状態・命令・付箋ウィンドウの開閉・位置の保存と復元・同期イベントの反映 | `crates/fusen-desktop/src/app.rs` |
-| 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める） | `crates/fusen-desktop/src/note_window.rs` |
+| 付箋ウィンドウ（バー・本文・編集・添付チップ・貼り付け・他端末更新の表示・画像を付箋に収める・本文の書式 `text_view_style`） | `crates/fusen-desktop/src/note_window.rs` |
 | 管理画面（一覧・ごみ箱と完全削除・履歴・フォルダ（スライドショウの別名・Nextcloud のフォルダの選択）・設定（Nextcloud のアカウントを含む）・同期状態） | `crates/fusen-desktop/src/manager.rs` |
 | 設定・保存場所・既定サイズ・プロファイル・スライドショウのフォルダの別名（ローカル・Nextcloud）と Nextcloud のアカウント | `crates/fusen-desktop/src/settings.rs` |
 | 付箋を一時的に隠すキー（`Alt+Q` の形の読み書き・Win32 / Qt のキーコード） | `crates/fusen-desktop/src/hotkey.rs`（D-022。登録は `platform/` の `set_hotkey`、隠す状態は `app.rs` の `set_notes_hidden`） |
@@ -189,7 +189,7 @@ FUSEN_ADMIN_LISTEN=127.0.0.1:19010 FUSEN_ADMIN_PASSWORD=<16文字以上> cargo r
 - gpui-component の Root は Linux の CSD ウィンドウに 20px の影を付ける。KWin の位置・サイズは影の内側なので、ウィンドウは影の分大きく開く（`app.rs` の `CSD_SHADOW`。Windows は影なしで 0）
 - gpui の `RenderImage` は BGRA。RGBA の画像は R と B を入れ替えて渡す
 - TextView の画像（`<img>` を含む）はクリックを受け取れず、大きさは本文の書式（`<img width>`）でしか指定できない。自分で描きたいものは `markdown_block_parser` / `markdown_block_renderer` の独自のブロックにする（描く関数は `Send + Sync` なので、ビューは `app.rs` から付箋の ID で探す。D-020, D-021）
-- TextView の区切り線・表の枠はテーマの枠線の色で描かれ、淡い付箋の上では見えない（`TextViewStyle` で変えられない）。区切り線は独自のブロックで描いている（D-019）
+- gpui-component の `TextView` の書式には枠線の色がないので、付箋の本文は gpui-base の `TextView`（`gpui_kit::base`）に `text_view_style` を渡して表の背景・枠線を付箋に合わせる（D-031）。区切り線は独自のブロックで描いている（D-019）
 - `gpui_kit::*` を glob import したモジュールのテストで `use super::*` すると gpui の `test` マクロと衝突する。必要なものだけ import する
 - zbus の `Builder::name` は名前を奪われる設定。単一インスタンスには `request_name_with_flags(DoNotQueue)` を使う
 - gpui は Linux / Windows で最後のウィンドウを閉じると終了するのが既定。トレイ常駐なので `app::init` で `QuitMode::Explicit` にしている（付箋がないときに管理画面を閉じても終了しない）
