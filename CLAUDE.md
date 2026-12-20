@@ -103,7 +103,7 @@
 | Android: 設定（URL・Keystore で暗号化したトークン（URL ごと）・新しい付箋の下書き） | `android/app/src/main/java/com/gskraft/fusen/data/SettingsStore.kt` |
 | Android: ドロワーと画面の切り替え | `android/app/src/main/java/com/gskraft/fusen/ui/FusenApp.kt`（前面/背面での同期の開始と停止は `FusenApplication.kt`） |
 | Android: 一覧（検索バー・端末の絞り込みチップ・カード・グリッド） | `android/.../ui/notes/`（`NotesScreen.kt`, `NoteCard.kt`, `NoteGrid.kt`, `NotesViewModel.kt`）。カードの抜粋は core の `excerpt.rs`、一覧の API は `crates/fusen-ffi/src/notes.rs` |
-| Android: 付箋の表示・編集（整形表示・編集・下書き・ピン留め・色・＋メニュー・他端末更新の知らせ） | `android/.../ui/editor/`（`EditorScreen.kt`, `EditorViewModel.kt`, `MarkdownView.kt`）。整形表示のブロックは core の `doc.rs`、編集の API は `crates/fusen-ffi/src/edit.rs`（D-027） |
+| Android: 付箋の表示・編集（整形表示・編集・下書き・ピン留め・色・＋メニュー・他端末更新の知らせ） | `android/.../ui/editor/`（`EditorScreen.kt`, `EditorViewModel.kt`, `MarkdownView.kt`）。整形表示のブロックは core の `doc.rs`（表のセルの画像は `Span.image`。D-031）、編集の API は `crates/fusen-ffi/src/edit.rs`（D-027） |
 | Android: 添付（＋メニューの写真・カメラ・ファイル、画像の表示、チップで開く。FileProvider は `res/xml/file_paths.xml`） | `android/.../ui/editor/`（`AttachmentImage.kt`・`AttachmentOpener.kt`・`EditorScreen.kt`）、取り込みと画像の読み込みは `FusenRepository.kt`、Rust 側は `crates/fusen-ffi/src/attach.rs`（縮小のキャッシュは `<データ>/previews/`。D-028） |
 | Android: 共有から付箋を作る（受け取りは `MainActivity.kt`、付箋にするのは `FusenApp.kt` と `FusenRepository.createFromShare`） | D-029。添付の長押しの操作（開く・保存・削除）は `ui/editor/AttachmentOpener.kt` |
 | Android: ごみ箱（見る・復元・完全削除）・設定の画面（端末名・添付の上限・画像の先読み・テーマ・同期の詳細） | `android/.../ui/trash/TrashScreen.kt`, `ui/settings/`（設定の保存は `SettingsStore.kt`。D-030） |
@@ -115,6 +115,7 @@
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
 | 細かい判断の記録・Phase 0 の結果 | `docs/decisions.md` |
+| 決まっているが未着手の作業（終わったら消す） | `docs/残作業.md` |
 | 利用者向けの使い方（サーバー・管理画面・デスクトップ・Android） | `docs/使い方.md`（手順を変えたらここも直す） |
 | 端末のデータ・設定（Linux） | `~/.local/share/fusen-rust/`（fusen.db, blobs/）、`~/.config/fusen-rust/settings.json`。`--profile X` は各 `profiles/X/` |
 | 端末のデータ・設定・ログ（Windows） | `%APPDATA%\fusen-rust\`（fusen.db, blobs\, settings.json）。リリース版のログは `%LOCALAPPDATA%\fusen-rust\fusen-desktop.log` |
