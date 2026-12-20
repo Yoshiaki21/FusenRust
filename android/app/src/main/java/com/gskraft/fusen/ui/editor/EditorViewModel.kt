@@ -80,8 +80,8 @@ class EditorViewModel(
     private val _ui = MutableStateFlow(EditorUi(id = args.noteId, editing = args.startEditing))
     val ui: StateFlow<EditorUi> = _ui.asStateFlow()
 
-    /** 編集を始めたときの版（競合の判定に使う） */
-    private var baseRev: Long? = null
+    /** 編集を始めたときの版の操作 ID（競合の判定に使う。版の番号は同期で仮番号から変わるので番号では覚えない。D-010） */
+    private var baseOp: String? = null
     private val saveLock = Mutex()
     private var draftJob: Job? = null
     private var lastDraft: String = content.text.toString()
@@ -107,7 +107,14 @@ class EditorViewModel(
             repo.remoteChanged.collect { ids ->
                 val id = _ui.value.id ?: return@collect
                 if (id !in ids) return@collect
-                if (_ui.value.editing) _ui.update { it.copy(remoteUpdated = true) } else reload()
+                if (!_ui.value.editing) {
+                    reload()
+                    return@collect
+                }
+                // 自分の版の番号が確定しただけのときも知らせが来るので、最新の版が他の端末のものか確かめる
+                // （デスクトップの付箋ウィンドウと同じ判定）
+                val n = runCatching { repo.getNote(id) }.getOrNull() ?: return@collect
+                if (!n.editedHere && n.opId != baseOp) _ui.update { it.copy(remoteUpdated = true) }
             }
         }
     }
@@ -128,7 +135,7 @@ class EditorViewModel(
                     lastDraft = n.content
                     savedContent = n.content
                 }
-                if (baseRev == null || !_ui.value.editing) baseRev = n.rev
+                if (baseOp == null || !_ui.value.editing) baseOp = n.opId
                 val blocks = withContext(Dispatchers.IO) { renderMarkdown(n.content) }
                 val devices = runCatching { repo.deviceOverview().devices }.getOrDefault(emptyList())
                 val attachments = runCatching { repo.attachments(id) }.getOrDefault(emptyList())
@@ -222,7 +229,7 @@ class EditorViewModel(
                     repo.clearDraft(id)
                     return@runCatching
                 }
-                if (repo.saveNote(id, t, c, baseRev)) baseRev = repo.getNote(id).rev
+                if (repo.saveNote(id, t, c, baseOp)) baseOp = repo.getNote(id).opId
                 savedTitle = t
                 savedContent = c
                 lastDraft = c
@@ -238,7 +245,7 @@ class EditorViewModel(
         savedContent = c
         _ui.update { it.copy(id = newId) }
         reload(keepFields = true)
-        baseRev = repo.getNote(newId).rev
+        baseOp = repo.getNote(newId).opId
         return newId
     }
 

@@ -280,7 +280,7 @@ mod tests {
         let id = core
             .create_note(String::new(), "a".into(), "yellow".into(), false)
             .expect("作れない");
-        let rev = core.get_note(id.clone()).expect("読めない").rev;
+        let op = core.get_note(id.clone()).expect("読めない").op_id;
         let png = dir.path().join("x");
         write_png(&png, 4, 4);
         let a = core
@@ -292,7 +292,7 @@ mod tests {
             .expect("取り込めない");
         let content = format!("a\n{}\n", a.reference);
         assert!(
-            core.save_note(id.clone(), String::new(), content, Some(rev))
+            core.save_note(id.clone(), String::new(), content, Some(op))
                 .expect("保存")
         );
         let n = core.get_note(id.clone()).expect("読めない");

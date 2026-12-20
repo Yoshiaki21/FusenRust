@@ -157,7 +157,7 @@ mod tests {
         let core = FusenCore::open(dir.path().to_string_lossy().into_owned())?;
         let id = core.create_note(String::new(), "最初".into(), "yellow".into(), false)?;
         let n = core.get_note(id.clone())?;
-        core.save_note(id.clone(), String::new(), "二番目".into(), Some(n.rev))?;
+        core.save_note(id.clone(), String::new(), "二番目".into(), Some(n.op_id))?;
 
         let h = core.history(id.clone())?;
         assert_eq!(h.len(), 2);

@@ -149,8 +149,8 @@ class FusenRepository(private val context: Context, private val settings: Settin
         changed { createNote(title, content, color, pinned) }
 
     /** 編集を保存する。版を作ったら true */
-    suspend fun saveNote(id: String, title: String, content: String, baseRev: Long?): Boolean =
-        changed { saveNote(id, title, content, baseRev) }
+    suspend fun saveNote(id: String, title: String, content: String, baseOp: String?): Boolean =
+        changed { saveNote(id, title, content, baseOp) }
 
     suspend fun toggleTask(id: String, start: ULong, end: ULong, checked: Boolean): Boolean =
         changed { toggleTask(id, start, end, checked) }
@@ -240,7 +240,7 @@ class FusenRepository(private val context: Context, private val settings: Settin
         if (share.uris.isEmpty()) return id
         val refs = share.uris.mapIndexed { i, uri -> importUri(id, uri, "shared-${i + 1}").reference }
         val content = (listOf(text).filter { it.isNotEmpty() } + refs).joinToString("\n\n") + "\n"
-        saveNote(id, title, content, getNote(id).rev)
+        saveNote(id, title, content, getNote(id).opId)
         return id
     }
 

@@ -18,8 +18,10 @@ pub struct NoteDetail {
     pub title: String,
     pub content: String,
     pub color: String,
-    /// 最新の版の番号（編集を始めたときの版として保存に渡す）
+    /// 最新の版の番号
     pub rev: i64,
+    /// 最新の版の操作 ID（編集を始めたときの版として保存に渡す。番号は同期で仮番号から変わるため。D-010）
+    pub op_id: String,
     pub deleted: bool,
     pub pinned: bool,
     pub conflict: bool,
@@ -267,6 +269,7 @@ impl FusenCore {
             content: n.content.clone(),
             color: n.color.clone(),
             rev: n.rev,
+            op_id: n.op_id.to_string(),
             deleted: n.deleted,
             pinned,
             conflict: n.conflict,
@@ -294,15 +297,21 @@ impl FusenCore {
     }
 
     /// 編集を保存する。本文が変わっていれば（タイトルも含めた）edit 版、タイトルだけなら title 版。
-    /// `base_rev` は編集を始めたときの版。版を作ったら true（どちらの場合も下書きは消す）
+    /// `base_op` は編集を始めたときの版の操作 ID（[`NoteDetail::op_id`]）。版を作ったら true（どちらの場合も下書きは消す）
     pub fn save_note(
         &self,
         id: String,
         title: String,
         content: String,
-        base_rev: Option<i64>,
+        base_op: Option<String>,
     ) -> Result<bool, FfiError> {
         let note_id = parse_id(&id)?;
+        // 番号ではなく操作 ID で覚えておき、今の番号に直す（仮番号が同期で確定番号に変わっても追える。
+        // 番号のままだと見つからず、自分の続きの編集なのにサーバーで競合の印が付く）
+        let base_rev = match base_op {
+            Some(op) => self.store.rev_of_op(note_id, parse_id(&op)?)?,
+            None => None,
+        };
         // 編集中に挿入した添付（本文に参照があり、まだ付箋に付いていないもの）も版に含める
         let mut attachments = self.store.note(note_id)?.attachments;
         for a in markdown::extract_attachment_refs(&content) {
@@ -479,9 +488,36 @@ mod tests {
             id.clone(),
             "買い物".into(),
             "- [x] 牛乳\n- [ ] パン".into(),
-            Some(n.rev)
+            Some(n.op_id)
         )?);
         assert!(core.drafts()?.is_empty());
+
+        // 送信が済んで仮番号が確定番号に変わっても、操作 ID で覚えた版を土台にできる
+        // （番号のままだと見つからず、自分の続きの編集が競合になっていた）
+        let head = core.get_note(id.clone())?;
+        let note_id = parse_id(&id)?;
+        for p in core.store.pending_revisions()? {
+            core.store.confirm_revision(
+                note_id,
+                p.rev,
+                fusen_proto::PushRevisionResponse {
+                    rev: 100 + p.rev.abs(),
+                    server_seq: 100 + p.rev.abs(),
+                    conflict: false,
+                },
+            )?;
+        }
+        let confirmed = core.get_note(id.clone())?.rev;
+        assert!(confirmed > 0);
+        assert!(core.save_note(
+            id.clone(),
+            "買い物".into(),
+            "- [ ] 卵".into(),
+            Some(head.op_id)
+        )?);
+        let pending = core.store.pending_revisions()?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].base_rev, Some(confirmed));
 
         core.set_pinned(id.clone(), false)?;
         assert!(!core.get_note(id.clone())?.pinned);
