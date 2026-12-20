@@ -52,7 +52,7 @@
 - desktop の Linux 固有: zbus 5（KWin スクリプト・単一インスタンス・位置の通知）、ksni（トレイ。D-002）、signal-hook（SIGTERM で保存終了）
 - desktop の Windows 固有: windows-sys 0.60（Win32 API。付箋ウィンドウ・単一インスタンス・自動起動）、tray-icon 0.26（トレイ。D-002, D-011）
 - その他: jxl-oxide（JXL）、image（PNG/JPEG/WebP/GIF）、quick-xml（Nextcloud の WebDAV の応答）、async-channel、dirs、tracing
-- Android: Kotlin 2.5.0（AGP 9.5.3 の組み込み）、Gradle 9.9.4、Compose BOM 2026.12.00・Material 3、compileSdk 37.2 / minSdk 31、UniFFI 0.33（proc-macro）・JNA 5.19.1、cargo-ndk、NDK r30。TLS は webpki-roots（D-025）。版の一覧は `android/gradle/libs.versions.toml`
+- Android: Kotlin 2.5.0（AGP 9.5.3 の組み込み）、Gradle 9.9.4、Compose BOM 2026.12.00・Material 3、WorkManager 2.12.0、compileSdk 37.2 / minSdk 31、UniFFI 0.33（proc-macro）・JNA 5.19.1、cargo-ndk、NDK r30。TLS は webpki-roots（D-025）。版の一覧は `android/gradle/libs.versions.toml`
 - 配備: podman（テスト、Quadlet）/ Docker（本番、Proxmox VE の専用 LXC 内。compose に fusen-server と Caddy 2 を入れる。D-017）
 
 ### 3. ディレクトリ構造 / Critical Paths（最重要）
@@ -106,13 +106,16 @@
 | Android: 付箋の表示・編集（整形表示・編集・下書き・ピン留め・色・＋メニュー・他端末更新の知らせ） | `android/.../ui/editor/`（`EditorScreen.kt`, `EditorViewModel.kt`, `MarkdownView.kt`）。整形表示のブロックは core の `doc.rs`、編集の API は `crates/fusen-ffi/src/edit.rs`（D-027） |
 | Android: 添付（＋メニューの写真・カメラ・ファイル、画像の表示、チップで開く。FileProvider は `res/xml/file_paths.xml`） | `android/.../ui/editor/`（`AttachmentImage.kt`・`AttachmentOpener.kt`・`EditorScreen.kt`）、取り込みと画像の読み込みは `FusenRepository.kt`、Rust 側は `crates/fusen-ffi/src/attach.rs`（縮小のキャッシュは `<データ>/previews/`。D-028） |
 | Android: 共有から付箋を作る（受け取りは `MainActivity.kt`、付箋にするのは `FusenApp.kt` と `FusenRepository.createFromShare`） | D-029。添付の長押しの操作（開く・保存・削除）は `ui/editor/AttachmentOpener.kt` |
-| Android: ごみ箱・設定の画面 | `android/.../ui/trash/TrashScreen.kt`, `ui/settings/` |
+| Android: ごみ箱（見る・復元・完全削除）・設定の画面（端末名・添付の上限・画像の先読み・テーマ・同期の詳細） | `android/.../ui/trash/TrashScreen.kt`, `ui/settings/`（設定の保存は `SettingsStore.kt`。D-030） |
+| Android: 履歴（版の一覧・この版に戻す）と見るだけの画面 | `android/.../ui/history/`（`HistoryScreen.kt`, `NotePreview.kt`）、Rust 側は `crates/fusen-ffi/src/history.rs`（完全削除も） |
+| Android: バックグラウンドの定期同期（WorkManager 15 分） | `android/.../sync/SyncWorker.kt`（登録は `FusenApplication.kt`、1 回の同期は fusen-client の `sync_once`。D-030） |
+| Android: 左右 2 列（幅 700dp 以上で一覧の右に編集画面） | `android/.../ui/FusenApp.kt` |
 | Android: 付箋の色（ライト / ダーク）・端末バッジの色 | `android/.../ui/theme/NoteColors.kt`（D-026）。アイコンは `res/drawable/ic_*.xml`（Material Symbols） |
 | アプリのアイコン（Windows の ico・KDE の hicolor の PNG） | `icon/`（Windows は `crates/fusen-desktop/build.rs` で exe に埋め込む。Linux は `linux_kde.rs` が include_bytes して書き出し、管理画面用に `~/.local/share/applications/fusen-rust-manager.desktop` も書く。D-005） |
 | Windows 版の配布用 zip を作る | `scripts/package-windows.ps1`（`target/dist/` にできる） |
 | Phase 0 の検証プログラム（参考用。本体からは使わない） | `crates/fusen-desktop/examples/p0_*.rs`, `examples/common/` |
 | 細かい判断の記録・Phase 0 の結果 | `docs/decisions.md` |
-| 利用者向けの使い方（サーバー・管理画面・デスクトップ） | `docs/使い方.md`（手順を変えたらここも直す） |
+| 利用者向けの使い方（サーバー・管理画面・デスクトップ・Android） | `docs/使い方.md`（手順を変えたらここも直す） |
 | 端末のデータ・設定（Linux） | `~/.local/share/fusen-rust/`（fusen.db, blobs/）、`~/.config/fusen-rust/settings.json`。`--profile X` は各 `profiles/X/` |
 | 端末のデータ・設定・ログ（Windows） | `%APPDATA%\fusen-rust\`（fusen.db, blobs\, settings.json）。リリース版のログは `%LOCALAPPDATA%\fusen-rust\fusen-desktop.log` |
 | gpui のソース（API 確認用） | `~/.cargo/registry/src/*/gpui-pre-0.3.12/`（examples/, src/window.rs など） |
