@@ -6,6 +6,7 @@
 //!   [`SyncListener`]（Kotlin が実装する）で知らせる
 //! - UniFFI の属性はこのクレートにだけ書く（core の API を FFI の都合で歪めないため）
 
+mod attach;
 mod core;
 mod edit;
 mod error;
@@ -13,6 +14,7 @@ mod notes;
 mod sync;
 
 pub use crate::core::FusenCore;
+pub use attach::AttachmentInfo;
 pub use edit::{DraftInfo, MdBlock, MdMarker, MdSpan, NoteDetail, SnippetKind, SnippetResult};
 pub use error::FfiError;
 pub use notes::{CardLine, DeviceOverview, DeviceSummary, LineKind, NoteFilter, NoteSummary};

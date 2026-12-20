@@ -27,6 +27,9 @@ uuid.workspace = true
 chrono.workspace = true
 async-channel = "2.5.0"
 tokio = { version = "1", features = ["rt", "time"] }
+# 画像の縮小と JXL の変換（Android は JXL を表示できない）。版はデスクトップと同じ
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+jxl-oxide = { version = "0.12.6", features = ["image"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 # ログを logcat に出す

@@ -2238,6 +2238,8 @@ dependencies = [
  "fusen-client",
  "fusen-core",
  "fusen-proto",
+ "image",
+ "jxl-oxide",
  "paranoid-android",
  "rustls",
  "tempfile",

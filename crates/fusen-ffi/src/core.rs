@@ -15,7 +15,7 @@ const PREFETCH_MAX_BYTES: u64 = 50 * 1024 * 1024;
 #[derive(uniffi::Object)]
 pub struct FusenCore {
     pub(crate) store: Arc<Store>,
-    sync: Mutex<Option<SyncService>>,
+    pub(crate) sync: Mutex<Option<SyncService>>,
     status: Arc<Mutex<SyncStatusInfo>>,
 }
 

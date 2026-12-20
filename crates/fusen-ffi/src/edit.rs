@@ -277,9 +277,21 @@ impl FusenCore {
         content: String,
         base_rev: Option<i64>,
     ) -> Result<bool, FfiError> {
-        let r =
-            self.store
-                .save_edit_titled(parse_id(&id)?, Some(&title), &content, None, base_rev)?;
+        let note_id = parse_id(&id)?;
+        // 編集中に挿入した添付（本文に参照があり、まだ付箋に付いていないもの）も版に含める
+        let mut attachments = self.store.note(note_id)?.attachments;
+        for a in markdown::extract_attachment_refs(&content) {
+            if !attachments.contains(&a) && self.store.attachment(a).is_ok() {
+                attachments.push(a);
+            }
+        }
+        let r = self.store.save_edit_titled(
+            note_id,
+            Some(&title),
+            &content,
+            Some(attachments),
+            base_rev,
+        )?;
         if r.is_some() {
             self.sync_now();
         }

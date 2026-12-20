@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use fusen_core::excerpt::{ExcerptKind, ExcerptLine, excerpt};
-use fusen_core::{NoteSnapshot, PlacedFilter, RemoteDevice};
+use fusen_core::{NoteSnapshot, PlacedFilter, RemoteDevice, markdown};
 use uuid::Uuid;
 
 use crate::FusenCore;
@@ -65,6 +65,8 @@ pub struct NoteSummary {
     /// 最新の版の時刻（エポックからのミリ秒）
     pub updated_at_ms: i64,
     pub attachment_count: u32,
+    /// 本文で最初に参照している画像の添付 ID（カードの上部に出す）
+    pub first_image: Option<String>,
     /// この端末にピン留め（＝ 貼ってある）しているか
     pub pinned: bool,
     /// 最新の版に競合の印があるか
@@ -178,6 +180,14 @@ impl FusenCore {
                 color: n.color,
                 updated_at_ms: ms(n.updated_at),
                 attachment_count: n.attachments.len() as u32,
+                first_image: markdown::extract_attachment_refs(&n.content)
+                    .into_iter()
+                    .find(|a| {
+                        self.store
+                            .attachment(*a)
+                            .is_ok_and(|m| markdown::is_inline_image(&m.mime))
+                    })
+                    .map(|a| a.to_string()),
                 pinned: pinned.contains(&n.note_id),
                 conflict: n.conflict,
                 pending: n.pending,
